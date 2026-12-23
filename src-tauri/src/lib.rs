@@ -132,10 +132,16 @@ async fn get_power_requests() -> Result<power_requests::PowerRequestsData, Strin
 }
 
 #[tauri::command]
-fn restart_as_admin(app: tauri::AppHandle) -> Result<(), String> {
-    elevation::restart_as_admin()?;
+async fn restart_as_admin(app: tauri::AppHandle) -> Result<(), String> {
+    if elevation::is_elevated() {
+        return Ok(());
+    }
+    tokio::task::spawn_blocking(elevation::restart_as_admin)
+        .await
+        .map_err(|e| format!("提权任务调度失败: {}", e))??;
+
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         app.exit(0);
     });
     Ok(())

@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   BatteryCharging,
   Laptop,
+  Loader2,
   Moon,
   ShieldAlert,
   ShieldCheck,
   Sun,
+  X,
 } from "lucide-react";
 import OverviewPage, { type NavTab } from "./pages/OverviewPage";
 import SleepStudyPage from "./pages/SleepStudyPage";
@@ -65,6 +67,14 @@ function formatSleepBadge(ctx: SystemContext | null): string {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("overview");
+  // 保活已访问过的页面，切页瞬间响应且不丢失实时功耗曲线和已加载的诊断报告
+  const [mountedTabs, setMountedTabs] = useState<Record<NavTab, boolean>>({
+    overview: true,
+    sleep: false,
+    requests: false,
+    battery: false,
+  });
+
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
     return saved === "light" ? "light" : "dark";
@@ -73,6 +83,9 @@ export default function App() {
     null,
   );
   const [contextError, setContextError] = useState<string | null>(null);
+  const [elevating, setElevating] = useState(false);
+  const [elevationNotice, setElevationNotice] = useState<string | null>(null);
+  const mainScrollRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -98,9 +111,34 @@ export default function App() {
     };
   }, []);
 
-  const handleRestartAdmin = useCallback(async () => {
-    await restartAsAdmin();
+  const handleNavigate = useCallback((tab: NavTab) => {
+    setActiveTab(tab);
+    setMountedTabs((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }));
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTo({ top: 0, behavior: "instant" });
+    }
   }, []);
+
+  const handleRestartAdmin = useCallback(async () => {
+    if (elevating) return;
+    setElevating(true);
+    setElevationNotice(null);
+    try {
+      await restartAsAdmin();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setElevationNotice(msg);
+      throw err;
+    } finally {
+      setElevating(false);
+    }
+  }, [elevating]);
+
+  const handleSidebarElevate = useCallback(() => {
+    void handleRestartAdmin().catch(() => {
+      // 错误已通过 elevationNotice 友好展示，避免 Unhandled Rejection
+    });
+  }, [handleRestartAdmin]);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === "dark" ? "light" : "dark"));
@@ -136,7 +174,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => handleNavigate(item.id)}
                 className={`flex w-full cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-sm font-medium transition ${
                   isActive
                     ? "border-[var(--accent-border)] bg-[var(--accent-bg)] text-[var(--accent-text)]"
@@ -185,10 +223,12 @@ export default function App() {
                   </span>
                   <button
                     type="button"
-                    onClick={handleRestartAdmin}
-                    className="cursor-pointer rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-500 transition hover:bg-amber-500/25"
+                    disabled={elevating}
+                    onClick={handleSidebarElevate}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-500 transition hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    提权
+                    {elevating && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
+                    {elevating ? "授权中" : "提权"}
                   </button>
                 </div>
               )}
@@ -238,39 +278,65 @@ export default function App() {
           </div>
         </header>
 
-        {/* 内容滚动区 */}
-        <main className="flex-1 overflow-y-auto px-6 pt-5">
+        {/* 内容滚动区（Keep-Alive 保活，切页瞬间响应不丢状态） */}
+        <main ref={mainScrollRef} className="flex-1 overflow-y-auto px-6 pt-5">
           {contextError && (
             <div className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-500">
               初始化系统上下文失败：{contextError}
             </div>
           )}
 
-          {activeTab === "overview" && (
-            <OverviewPage
-              theme={theme}
-              systemContext={systemContext}
-              onNavigate={setActiveTab}
-              onRestartAdmin={handleRestartAdmin}
-            />
+          {elevationNotice && (
+            <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-500">
+              <span>{elevationNotice}</span>
+              <button
+                type="button"
+                onClick={() => setElevationNotice(null)}
+                className="cursor-pointer rounded p-0.5 transition hover:bg-amber-500/20"
+                aria-label="关闭提示"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           )}
 
-          {activeTab === "sleep" && (
-            <SleepStudyPage
-              theme={theme}
-              isElevated={isElevated}
-              onRestartAdmin={handleRestartAdmin}
-            />
+          {mountedTabs.overview && (
+            <div className={activeTab === "overview" ? "block" : "hidden"}>
+              <OverviewPage
+                isActive={activeTab === "overview"}
+                theme={theme}
+                systemContext={systemContext}
+                onNavigate={handleNavigate}
+                onRestartAdmin={handleSidebarElevate}
+              />
+            </div>
           )}
 
-          {activeTab === "requests" && (
-            <PowerRequestsPage
-              isElevated={isElevated}
-              onRestartAdmin={handleRestartAdmin}
-            />
+          {mountedTabs.sleep && (
+            <div className={activeTab === "sleep" ? "block" : "hidden"}>
+              <SleepStudyPage
+                theme={theme}
+                isElevated={isElevated}
+                onRestartAdmin={handleRestartAdmin}
+              />
+            </div>
           )}
 
-          {activeTab === "battery" && <BatteryHealthPage theme={theme} />}
+          {mountedTabs.requests && (
+            <div className={activeTab === "requests" ? "block" : "hidden"}>
+              <PowerRequestsPage
+                isActive={activeTab === "requests"}
+                isElevated={isElevated}
+                onRestartAdmin={handleRestartAdmin}
+              />
+            </div>
+          )}
+
+          {mountedTabs.battery && (
+            <div className={activeTab === "battery" ? "block" : "hidden"}>
+              <BatteryHealthPage theme={theme} />
+            </div>
+          )}
         </main>
       </div>
     </div>

@@ -6,6 +6,8 @@ export interface EChartBoxProps {
   height?: number | string;
   className?: string;
   theme?: "dark" | "light";
+  /** 实时高频流式折线可设为 false，避免每次采样全图清空重绘闪烁 */
+  notMerge?: boolean;
 }
 
 export default function EChartBox({
@@ -13,6 +15,7 @@ export default function EChartBox({
   height = 260,
   className = "",
   theme = "dark",
+  notMerge = true,
 }: EChartBoxProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
@@ -25,7 +28,13 @@ export default function EChartBox({
     chartRef.current = instance;
 
     let rafId: number | null = null;
-    const observer = new ResizeObserver(() => {
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const { width, height: h } = entry.contentRect;
+      // 保活隐藏态 (display: none) 尺寸为 0 时跳过 resize，避免 ECharts 塌陷
+      if (width <= 0 || h <= 0) return;
+
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
       }
@@ -60,11 +69,11 @@ export default function EChartBox({
         ...option,
       },
       {
-        notMerge: true,
+        notMerge,
         lazyUpdate: true,
       },
     );
-  }, [option, theme]);
+  }, [option, theme, notMerge]);
 
   const resolvedHeight =
     typeof height === "number" ? `${height}px` : height;

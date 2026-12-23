@@ -51,9 +51,14 @@ pub fn is_elevated() -> bool {
 }
 
 /// 通过 UAC (`runas`) 以管理员身份重新启动当前可执行文件。
+/// 建议在后台阻塞线程调用，避免 UAC 确认框等待期间阻塞 UI 主线程。
 pub fn restart_as_admin() -> Result<(), String> {
     #[cfg(windows)]
     {
+        if is_elevated() {
+            return Ok(());
+        }
+
         let exe_path = std::env::current_exe()
             .map_err(|e| format!("无法获取当前程序路径: {}", e))?;
 
@@ -77,8 +82,11 @@ pub fn restart_as_admin() -> Result<(), String> {
         // ShellExecuteW 返回值 > 32 表示成功
         let code = result.0 as isize;
         if code <= 32 {
+            if code == 5 || code == 1223 {
+                return Err("已取消管理员权限授权，应用将继续以标准权限运行。".to_string());
+            }
             return Err(format!(
-                "UAC 提权启动失败或用户取消了操作 (ShellExecuteW code={})",
+                "UAC 提权启动失败 (ShellExecuteW 错误码 {})",
                 code
             ));
         }

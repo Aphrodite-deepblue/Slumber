@@ -31,6 +31,7 @@ import type {
 export type NavTab = "overview" | "sleep" | "requests" | "battery";
 
 export interface OverviewPageProps {
+  isActive: boolean;
   theme: "dark" | "light";
   systemContext: SystemContext | null;
   onNavigate: (tab: NavTab) => void;
@@ -115,6 +116,7 @@ function getBatteryStateMeta(snapshot: LiveBatterySnapshot | null) {
 }
 
 export default function OverviewPage({
+  isActive,
   theme,
   systemContext,
   onNavigate,
@@ -132,14 +134,17 @@ export default function OverviewPage({
   );
   const [requestsLoading, setRequestsLoading] = useState(true);
 
-  // 每 2 秒轮询实时电池与功耗
+  // 每 2 秒链式轮询实时电池与功耗（仅在总览页可见时运行，防止叠栈且后台零消耗）
   useEffect(() => {
-    let active = true;
+    if (!isActive) return;
+
+    let cancelled = false;
+    let timerId: number | null = null;
 
     const poll = async () => {
       try {
         const snap = await getLiveBattery();
-        if (!active) return;
+        if (cancelled) return;
         setBattery(snap);
         setBatteryError(null);
         setPowerHistory((prev) => {
@@ -155,18 +160,24 @@ export default function OverviewPage({
             : merged;
         });
       } catch (err) {
-        if (!active) return;
-        setBatteryError(err instanceof Error ? err.message : String(err));
+        if (!cancelled) {
+          setBatteryError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (!cancelled) {
+          timerId = window.setTimeout(poll, 2000);
+        }
       }
     };
 
-    poll();
-    const timer = window.setInterval(poll, 2000);
+    void poll();
     return () => {
-      active = false;
-      window.clearInterval(timer);
+      cancelled = true;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
     };
-  }, []);
+  }, [isActive]);
 
   // 异步加载最近一次睡眠速报 & 防息屏速览
   useEffect(() => {
@@ -442,7 +453,9 @@ export default function OverviewPage({
               {battery?.state === "discharging"
                 ? `剩余 ${formatMinutes(battery.estimated_minutes)}`
                 : battery?.state === "charging"
-                  ? "充电中"
+                  ? battery.estimated_minutes
+                    ? `${formatMinutes(battery.estimated_minutes)}充满`
+                    : "充电中"
                   : "外部供电"}
             </span>
           </div>
@@ -614,7 +627,12 @@ export default function OverviewPage({
           </div>
         </div>
 
-        <EChartBox option={chartOption} height={240} theme={theme} />
+        <EChartBox
+          option={chartOption}
+          height={240}
+          theme={theme}
+          notMerge={false}
+        />
       </div>
 
       {/* 底部双栏速报 */}

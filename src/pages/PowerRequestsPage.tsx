@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   Cpu,
@@ -16,6 +16,7 @@ import { getPowerRequests } from "../services/api";
 import type { PowerRequestItem, PowerRequestsData } from "../types/slumber";
 
 export interface PowerRequestsPageProps {
+  isActive: boolean;
   isElevated: boolean;
   onRestartAdmin: () => void;
 }
@@ -70,6 +71,7 @@ function formatScanTime(ms?: number): string {
 }
 
 export default function PowerRequestsPage({
+  isActive,
   isElevated,
   onRestartAdmin,
 }: PowerRequestsPageProps) {
@@ -77,32 +79,52 @@ export default function PowerRequestsPage({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [autoPoll, setAutoPoll] = useState(true);
+  const seqRef = useRef(0);
+  const hasLoadedRef = useRef(false);
 
-  const scanNow = useCallback(async () => {
-    setLoading(true);
+  const scanNow = useCallback(async (showSpinner = true) => {
+    const reqId = ++seqRef.current;
+    if (showSpinner) setLoading(true);
     try {
       const res = await getPowerRequests();
+      if (reqId !== seqRef.current) return;
+      hasLoadedRef.current = true;
       setData(res);
       setError(null);
     } catch (err) {
+      if (reqId !== seqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (showSpinner && reqId === seqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
+  // 仅在当前页面可见且已提权时执行链式 3 秒静默轮询（杜绝叠栈与按钮闪烁）
   useEffect(() => {
-    if (!isElevated) return;
-    scanNow();
-  }, [isElevated, scanNow]);
+    if (!isActive || !isElevated) return;
 
-  useEffect(() => {
-    if (!isElevated || !autoPoll) return;
-    const timer = window.setInterval(() => {
-      scanNow();
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [isElevated, autoPoll, scanNow]);
+    let cancelled = false;
+    let timerId: number | null = null;
+
+    const tick = async (firstLoad: boolean) => {
+      await scanNow(firstLoad);
+      if (!cancelled && autoPoll) {
+        timerId = window.setTimeout(() => {
+          void tick(false);
+        }, 3000);
+      }
+    };
+
+    void tick(!hasLoadedRef.current);
+    return () => {
+      cancelled = true;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, [isActive, isElevated, autoPoll, scanNow]);
 
   const grouped = useMemo(() => {
     const map = new Map<string, PowerRequestItem[]>();
@@ -175,7 +197,7 @@ export default function PowerRequestsPage({
               </button>
               <button
                 type="button"
-                onClick={scanNow}
+                onClick={() => void scanNow(true)}
                 disabled={loading}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-surface-hover)] disabled:opacity-60"
               >

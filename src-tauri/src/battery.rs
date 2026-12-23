@@ -148,11 +148,11 @@ fn query_battery_via_ioctl() -> Option<RawBatteryMetrics> {
     };
     use windows::Win32::System::IO::DeviceIoControl;
     use windows::Win32::System::Power::{
-        BatteryEstimatedTime, BatteryInformation, BATTERY_CHARGING, BATTERY_DISCHARGING,
-        BATTERY_INFORMATION, BATTERY_POWER_ON_LINE, BATTERY_QUERY_INFORMATION, BATTERY_STATUS,
-        BATTERY_UNKNOWN_RATE, BATTERY_UNKNOWN_TIME, BATTERY_UNKNOWN_VOLTAGE, BATTERY_WAIT_STATUS,
-        GUID_DEVICE_BATTERY, IOCTL_BATTERY_QUERY_INFORMATION, IOCTL_BATTERY_QUERY_STATUS,
-        IOCTL_BATTERY_QUERY_TAG,
+        BatteryEstimatedTime, BatteryInformation, BATTERY_CAPACITY_RELATIVE, BATTERY_CHARGING,
+        BATTERY_DISCHARGING, BATTERY_INFORMATION, BATTERY_POWER_ON_LINE,
+        BATTERY_QUERY_INFORMATION, BATTERY_STATUS, BATTERY_UNKNOWN_CAPACITY, BATTERY_UNKNOWN_RATE,
+        BATTERY_UNKNOWN_TIME, BATTERY_UNKNOWN_VOLTAGE, BATTERY_WAIT_STATUS, GUID_DEVICE_BATTERY,
+        IOCTL_BATTERY_QUERY_INFORMATION, IOCTL_BATTERY_QUERY_STATUS, IOCTL_BATTERY_QUERY_TAG,
     };
 
     unsafe {
@@ -303,9 +303,22 @@ fn query_battery_via_ioctl() -> Option<RawBatteryMetrics> {
             if info_ok && status_ok {
                 found_count += 1;
 
-                total_design += bi.DesignedCapacity as u64;
-                total_full += bi.FullChargedCapacity as u64;
-                total_remaining += bs.Capacity as u64;
+                // 若电池仅上报相对容量而非 mWh/mW，则跳过容量与功率累加避免单位失真
+                let is_relative = (bi.Capabilities & BATTERY_CAPACITY_RELATIVE) != 0;
+
+                if !is_relative {
+                    if bi.DesignedCapacity != BATTERY_UNKNOWN_CAPACITY && bi.DesignedCapacity > 0 {
+                        total_design += bi.DesignedCapacity as u64;
+                    }
+                    if bi.FullChargedCapacity != BATTERY_UNKNOWN_CAPACITY
+                        && bi.FullChargedCapacity > 0
+                    {
+                        total_full += bi.FullChargedCapacity as u64;
+                    }
+                    if bs.Capacity != BATTERY_UNKNOWN_CAPACITY {
+                        total_remaining += bs.Capacity as u64;
+                    }
+                }
                 max_cycle_count = max_cycle_count.max(bi.CycleCount);
 
                 let power_state = bs.PowerState;
@@ -322,42 +335,52 @@ fn query_battery_via_ioctl() -> Option<RawBatteryMetrics> {
                     voltage_samples += 1;
                 }
 
-                if bs.Rate != BATTERY_UNKNOWN_RATE as i32 {
+                if !is_relative && bs.Rate != BATTERY_UNKNOWN_RATE as i32 {
                     let mut rate = bs.Rate as f64;
-                    if is_charging && rate < 0.0 {
-                        rate = -rate;
-                    } else if is_discharging && rate > 0.0 {
-                        rate = -rate;
+                    if is_charging {
+                        rate = rate.abs();
+                    } else if is_discharging {
+                        rate = -rate.abs();
+                    } else if is_online && rate.abs() < 150.0 {
+                        // 满电或插电待机时的微弱电流抖动归零
+                        rate = 0.0;
                     }
                     total_power_mw += rate;
                 }
 
-                // 3. 查询预估剩余时间（秒）
-                let est_query = BATTERY_QUERY_INFORMATION {
-                    BatteryTag: battery_tag,
-                    InformationLevel: BatteryEstimatedTime,
-                    AtRate: if bs.Rate != BATTERY_UNKNOWN_RATE as i32 {
-                        bs.Rate as u32
+                // 3. 仅在放电状态下查询 BatteryEstimatedTime（MSDN 规定 AtRate 需 <= 0）
+                if is_discharging {
+                    let at_rate: u32 = if !is_relative
+                        && bs.Rate != BATTERY_UNKNOWN_RATE as i32
+                        && bs.Rate != 0
+                    {
+                        (-bs.Rate.abs()) as u32
                     } else {
                         0
-                    },
-                };
-                let mut est_secs: u32 = BATTERY_UNKNOWN_TIME;
-                if DeviceIoControl(
-                    handle,
-                    IOCTL_BATTERY_QUERY_INFORMATION,
-                    Some(&est_query as *const BATTERY_QUERY_INFORMATION as *const c_void),
-                    size_of::<BATTERY_QUERY_INFORMATION>() as u32,
-                    Some(&mut est_secs as *mut u32 as *mut c_void),
-                    size_of::<u32>() as u32,
-                    Some(&mut bytes_returned),
-                    None,
-                )
-                .is_ok()
-                    && est_secs != BATTERY_UNKNOWN_TIME
-                    && est_secs > 0
-                {
-                    estimated_seconds = Some(estimated_seconds.unwrap_or(0).saturating_add(est_secs));
+                    };
+                    let est_query = BATTERY_QUERY_INFORMATION {
+                        BatteryTag: battery_tag,
+                        InformationLevel: BatteryEstimatedTime,
+                        AtRate: at_rate,
+                    };
+                    let mut est_secs: u32 = BATTERY_UNKNOWN_TIME;
+                    if DeviceIoControl(
+                        handle,
+                        IOCTL_BATTERY_QUERY_INFORMATION,
+                        Some(&est_query as *const BATTERY_QUERY_INFORMATION as *const c_void),
+                        size_of::<BATTERY_QUERY_INFORMATION>() as u32,
+                        Some(&mut est_secs as *mut u32 as *mut c_void),
+                        size_of::<u32>() as u32,
+                        Some(&mut bytes_returned),
+                        None,
+                    )
+                    .is_ok()
+                        && est_secs != BATTERY_UNKNOWN_TIME
+                        && est_secs > 0
+                    {
+                        estimated_seconds =
+                            Some(estimated_seconds.unwrap_or(0).saturating_add(est_secs));
+                    }
                 }
             }
 
@@ -392,10 +415,17 @@ fn query_battery_via_ioctl() -> Option<RawBatteryMetrics> {
             "discharging"
         } else if any_power_online {
             "ac_idle"
+        } else if fallback.power_online {
+            "ac_idle"
         } else {
             "discharging"
         }
         .to_string();
+
+        let mut power_watts = total_power_mw / 1000.0;
+        if state == "ac_idle" || power_watts.abs() < 0.05 {
+            power_watts = 0.0;
+        }
 
         let voltage_volts = if voltage_samples > 0 {
             (voltage_mv_sum / voltage_samples as f64) / 1000.0
@@ -403,16 +433,46 @@ fn query_battery_via_ioctl() -> Option<RawBatteryMetrics> {
             0.0
         };
 
-        let estimated_minutes = estimated_seconds
-            .map(|s| s / 60)
-            .or(fallback.estimated_minutes);
+        // 放电时优先使用系统预估，否则按容量/功率兜底；充电时按剩余待充容量/充电功率估算充满时长
+        let estimated_minutes = if state == "charging" {
+            if total_full > total_remaining && total_power_mw > 500.0 {
+                let mins = (((total_full - total_remaining) as f64 / total_power_mw) * 60.0)
+                    .round() as u32;
+                if mins > 0 && mins <= 60 * 24 {
+                    Some(mins)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else if state == "discharging" {
+            estimated_seconds
+                .map(|s| s / 60)
+                .or(fallback.estimated_minutes)
+                .or_else(|| {
+                    if total_remaining > 0 && total_power_mw < -500.0 {
+                        let mins = ((total_remaining as f64 / total_power_mw.abs()) * 60.0)
+                            .round() as u32;
+                        if mins > 0 && mins <= 60 * 72 {
+                            Some(mins)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                })
+        } else {
+            None
+        };
 
         Some(RawBatteryMetrics {
             has_battery: true,
             percent,
-            power_online: any_power_online,
+            power_online: any_power_online || fallback.power_online,
             state,
-            power_watts: total_power_mw / 1000.0,
+            power_watts,
             voltage_volts,
             remaining_mwh: total_remaining.min(u32::MAX as u64) as u32,
             full_charge_mwh: total_full.min(u32::MAX as u64) as u32,

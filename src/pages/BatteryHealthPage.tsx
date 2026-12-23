@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type * as echarts from "echarts";
 import {
   Activity,
@@ -133,20 +133,26 @@ export default function BatteryHealthPage({ theme }: BatteryHealthPageProps) {
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
 
   const loadReport = useCallback(async (isManual = false) => {
+    const reqId = ++requestSeqRef.current;
     try {
       if (isManual) setRefreshing(true);
       else setLoading(true);
       setError(null);
       const data = await getBatteryReport();
+      if (reqId !== requestSeqRef.current) return;
       setReport(data);
       setSelectedBatteryIdx(0);
     } catch (err) {
+      if (reqId !== requestSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
@@ -611,13 +617,10 @@ export default function BatteryHealthPage({ theme }: BatteryHealthPageProps) {
 
   return (
     <div className="space-y-5 pb-6">
-      {/* 顶部标题栏 */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="space-y-1.5">
+      {/* 顶部设备与操作栏（与顶栏标题保持清爽不重复） */}
+      <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl p-4 ${ui.card}`}>
+        <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className={`text-xl font-semibold tracking-tight ${ui.title}`}>
-              电池健康与衰减趋势
-            </h1>
             {report && (
               <span
                 className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${

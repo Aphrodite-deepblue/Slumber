@@ -120,8 +120,10 @@ export default function SleepStudyPage({
   const [chartMetric, setChartMetric] = useState<ChartMetric>("drain_rate");
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const requestSeqRef = useRef(0);
 
   const loadDiagnostics = useCallback(async (isManual = false) => {
+    const reqId = ++requestSeqRef.current;
     try {
       if (isManual) {
         setRefreshing(true);
@@ -130,6 +132,7 @@ export default function SleepStudyPage({
       }
       setError(null);
       const result = await getSleepDiagnostics();
+      if (reqId !== requestSeqRef.current) return;
       setData(result);
       setImportedFileName(null);
 
@@ -160,10 +163,13 @@ export default function SleepStudyPage({
         setChartMetric("wake_ms");
       }
     } catch (err) {
+      if (reqId !== requestSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
@@ -180,11 +186,13 @@ export default function SleepStudyPage({
     e.target.value = "";
     if (!file) return;
 
+    const reqId = ++requestSeqRef.current;
     try {
       setRefreshing(true);
       setError(null);
       const xmlText = await file.text();
       const parsed = await parseSleepstudyXml(xmlText);
+      if (reqId !== requestSeqRef.current) return;
       setData(parsed);
       setImportedFileName(file.name);
 
@@ -202,11 +210,14 @@ export default function SleepStudyPage({
       else if (hasDrips) setChartMetric("drips");
       else setChartMetric("wake_ms");
     } catch (err) {
+      if (reqId !== requestSeqRef.current) return;
       setError(
         `导入 XML 失败：${err instanceof Error ? err.message : String(err)}`
       );
     } finally {
-      setRefreshing(false);
+      if (reqId === requestSeqRef.current) {
+        setRefreshing(false);
+      }
     }
   };
 
@@ -538,13 +549,10 @@ export default function SleepStudyPage({
         className="hidden"
       />
 
-      {/* 顶部标题与操作栏 */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="space-y-1.5">
+      {/* 顶部模式与操作栏（与顶栏标题保持清爽不重复） */}
+      <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl p-4 ${ui.card}`}>
+        <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className={`text-xl font-semibold tracking-tight ${ui.title}`}>
-              睡眠与唤醒诊断
-            </h1>
             <span
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${engineBadge.cls}`}
             >

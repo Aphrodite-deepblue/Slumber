@@ -1,7 +1,11 @@
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
 use chrono::Utc;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde::Serialize;
+use tokio::sync::Mutex;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BatteryHardwareInfo {
@@ -430,10 +434,22 @@ fn parse_history_entry(
     })
 }
 
+static BATTERY_REPORT_CACHE: OnceLock<Mutex<Option<(BatteryReportData, Instant)>>> =
+    OnceLock::new();
+
 /// Run `powercfg /batteryreport /xml /output <temp_path>`, parse the XML, and clean up the temporary file.
+/// 使用 10 秒短期缓存 + 单飞互斥锁，避免并发调用时重复执行 `powercfg /batteryreport` 或抢占临时文件。
 pub async fn collect_battery_report() -> Result<BatteryReportData, String> {
-    let filename = format!("battery-report-{}.xml", std::process::id());
-    let temp_path = crate::cmd_util::temp_report_path(&filename);
+    let cache = BATTERY_REPORT_CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = cache.lock().await;
+
+    if let Some((ref cached, at)) = *guard {
+        if at.elapsed() < Duration::from_secs(10) {
+            return Ok(cached.clone());
+        }
+    }
+
+    let temp_path = crate::cmd_util::temp_report_path("battery-report.xml");
     let path_str = temp_path.to_string_lossy().to_string();
 
     let output = crate::cmd_util::run_hidden(
@@ -460,7 +476,9 @@ pub async fn collect_battery_report() -> Result<BatteryReportData, String> {
 
     let bytes = raw_bytes?;
     let xml = decode_xml_bytes(&bytes);
-    parse_battery_report_xml(&xml)
+    let parsed = parse_battery_report_xml(&xml)?;
+    *guard = Some((parsed.clone(), Instant::now()));
+    Ok(parsed)
 }
 
 pub(crate) fn decode_xml_bytes(bytes: &[u8]) -> String {

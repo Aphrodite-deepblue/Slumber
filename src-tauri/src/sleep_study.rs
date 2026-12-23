@@ -622,7 +622,7 @@ pub fn correlate_s3_battery_drain(
             let drain_mwh = u.discharge_mwh;
             session.energy_drain_mwh = Some(drain_mwh);
 
-            if u.full_charge_mwh > 0 {
+            if u.full_charge_mwh > 0 && drain_mwh > 0 {
                 let drain_pct = round2((drain_mwh as f64 / u.full_charge_mwh as f64) * 100.0);
                 session.drain_percent = Some(drain_pct);
 
@@ -634,6 +634,9 @@ pub fn correlate_s3_battery_drain(
                         session.is_abnormal = true;
                     }
                 }
+            } else {
+                session.drain_percent = Some(0.0);
+                session.drain_rate_per_hour = Some(0.0);
             }
         }
     }
@@ -889,14 +892,13 @@ fn build_s0ix_session(attrs: &HashMap<String, String>, index: usize) -> (SleepSe
         translate_offender_name(raw_exit)
     };
 
-    // Energy drain: EnergyChange (often negative in SleepStudy when draining, or positive BatteryDrain)
-    // or BatteryRemainingAtStart - BatteryRemainingAtEnd.
+    // Energy drain: Windows SleepStudy EnergyChange is negative when discharging (e.g. -2500 mWh)
+    // and positive when charging while asleep (e.g. +5000 mWh). Negate it so positive = drain, negative = charge.
     let energy_drain_mwh = if let Some(change) = attrs
         .get("EnergyChange")
         .and_then(|v| v.trim().parse::<i64>().ok())
     {
-        // Windows SleepStudy EnergyChange is negative when discharging (e.g. -2500 mWh).
-        Some(if change < 0 { -change } else { change })
+        Some(-change)
     } else if let Some(drain) = attrs
         .get("EnergyDrainMwh")
         .and_then(|v| v.trim().parse::<i64>().ok())
@@ -926,9 +928,13 @@ fn build_s0ix_session(attrs: &HashMap<String, String>, index: usize) -> (SleepSe
         .get("DrainPercent")
         .and_then(|v| v.trim().parse::<f64>().ok())
     {
-        Some(round2(pct))
+        Some(round2(pct.max(0.0)))
     } else if let (Some(drain), Some(cap)) = (energy_drain_mwh, full_cap) {
-        Some(round2((drain as f64 / cap) * 100.0))
+        if drain > 0 {
+            Some(round2((drain as f64 / cap) * 100.0))
+        } else {
+            Some(0.0)
+        }
     } else {
         None
     };
@@ -1108,8 +1114,7 @@ pub async fn collect_sleep_diagnostics(is_elevated: bool) -> Result<SleepDiagnos
 
     if caps.supports_s0ix {
         if is_elevated {
-            let filename = format!("sleepstudy-report-{}.xml", std::process::id());
-            let temp_path = crate::cmd_util::temp_report_path(&filename);
+            let temp_path = crate::cmd_util::temp_report_path("sleepstudy-report.xml");
             let path_str = temp_path.to_string_lossy().to_string();
 
             let sleepstudy_args = ["/sleepstudy", "/xml", "/output", path_str.as_str()];
@@ -1297,5 +1302,31 @@ The following sleep states are not available on this system:
         assert_eq!(sess.offenders[1].active_percent, Some(15.0));
 
         assert_eq!(data.top_offenders.len(), 2);
+    }
+
+    #[test]
+    fn test_charging_while_asleep_not_flagged_as_abnormal_drain() {
+        let charging_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<SleepStudyReport>
+  <ScenarioInstances>
+    <ScenarioInstance
+      Id="202"
+      EntryTimestamp="2026-12-21T01:00:00Z"
+      Duration="36000000000"
+      EntryReason="5"
+      ExitReason="1"
+      EnergyChange="12000"
+      FullChargeCapacity="64000"
+      HwLowPowerStateTime="34200000000"
+    />
+  </ScenarioInstances>
+</SleepStudyReport>"#;
+
+        let data = parse_sleepstudy_xml_content(charging_xml).expect("should parse charging XML");
+        let sess = &data.sessions[0];
+        assert_eq!(sess.energy_drain_mwh, Some(-12000));
+        assert_eq!(sess.drain_percent, Some(0.0));
+        assert_eq!(sess.drain_rate_per_hour, Some(0.0));
+        assert!(!sess.is_abnormal);
     }
 }
