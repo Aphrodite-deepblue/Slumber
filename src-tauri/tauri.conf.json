@@ -13,11 +13,12 @@
     "windows": [
       {
         "title": "Slumber",
-        "width": 1180,
-        "height": 760,
-        "minWidth": 960,
-        "minHeight": 640,
-        "center": true
+        "width": 1240,
+        "height": 800,
+        "minWidth": 1024,
+        "minHeight": 680,
+        "center": true,
+        "backgroundColor": "#09090b"
       }
     ],
     "security": {
