@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Copy,
   Laptop,
   Loader2,
   Minus,
+  Monitor,
   Moon,
   ShieldCheck,
   ShieldOff,
@@ -12,12 +14,24 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import OverviewPage, { type NavTab } from "./pages/OverviewPage";
+import OverviewPage from "./pages/OverviewPage";
 import SleepStudyPage from "./pages/SleepStudyPage";
 import PowerRequestsPage from "./pages/PowerRequestsPage";
+import AutomationPage from "./pages/AutomationPage";
 import BatteryHealthPage from "./pages/BatteryHealthPage";
-import { getSystemContext, restartAsAdmin } from "./services/api";
-import type { SystemContext, ThemeMode } from "./types/slumber";
+import {
+  getDisplayRefreshState,
+  getKeepAwakeStatus,
+  getSystemContext,
+  restartAsAdmin,
+} from "./services/api";
+import type {
+  DisplayRefreshState,
+  KeepAwakeStatus,
+  NavTab,
+  SystemContext,
+  ThemeMode,
+} from "./types/slumber";
 
 const THEME_STORAGE_KEY = "slumber-theme";
 
@@ -30,6 +44,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "overview", label: "总览" },
   { id: "sleep", label: "睡眠与唤醒" },
   { id: "requests", label: "防息屏雷达" },
+  { id: "automation", label: "自动省电" },
   { id: "battery", label: "电池健康" },
 ];
 
@@ -45,12 +60,24 @@ function formatSleepBadge(ctx: SystemContext | null): string {
   return ctx.sleep_mode || "未知模式";
 }
 
+function formatRemainingCompact(secs: number | null): string {
+  if (secs === null || secs <= 0) return "";
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("overview");
   const [mountedTabs, setMountedTabs] = useState<Record<NavTab, boolean>>({
     overview: true,
     sleep: false,
     requests: false,
+    automation: false,
     battery: false,
   });
 
@@ -65,6 +92,12 @@ export default function App() {
   const [contextError, setContextError] = useState<string | null>(null);
   const [elevating, setElevating] = useState(false);
   const [elevationNotice, setElevationNotice] = useState<string | null>(null);
+
+  const [displayState, setDisplayState] = useState<DisplayRefreshState | null>(
+    null,
+  );
+  const [keepAwakeStatus, setKeepAwakeStatus] =
+    useState<KeepAwakeStatus | null>(null);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -112,6 +145,68 @@ export default function App() {
     };
   }, []);
 
+  // 轻量同步底部状态栏的当前刷新率、Keep Awake 状态与电源计划（兼容托盘菜单与插拔电自动切换）
+  useEffect(() => {
+    let cancelled = false;
+    let timerId: number | null = null;
+    let unlistenRuntime: (() => void) | undefined;
+
+    const syncRuntime = async (refreshContext = false) => {
+      const [dispRes, awakeRes, ctxRes] = await Promise.allSettled([
+        getDisplayRefreshState(),
+        getKeepAwakeStatus(),
+        refreshContext ? getSystemContext() : Promise.resolve(null),
+      ]);
+      if (cancelled) return;
+
+      if (dispRes.status === "fulfilled") {
+        setDisplayState(dispRes.value);
+      }
+      if (ctxRes.status === "fulfilled" && ctxRes.value) {
+        setSystemContext(ctxRes.value);
+      }
+      let nextInterval = 12000;
+      if (awakeRes.status === "fulfilled") {
+        setKeepAwakeStatus(awakeRes.value);
+        if (awakeRes.value.active) {
+          nextInterval = 5000;
+        }
+      }
+
+      if (!cancelled) {
+        if (timerId !== null) window.clearTimeout(timerId);
+        timerId = window.setTimeout(() => {
+          void syncRuntime(false);
+        }, nextInterval);
+      }
+    };
+
+    void syncRuntime(false);
+
+    listen("slumber://runtime-changed", () => {
+      if (!cancelled) {
+        void syncRuntime(true);
+      }
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlistenRuntime = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      if (unlistenRuntime) unlistenRuntime();
+    };
+  }, []);
+
+  const handlePowerSchemeChange = useCallback((schemeName: string) => {
+    setSystemContext((prev) =>
+      prev ? { ...prev, active_power_scheme: schemeName } : prev,
+    );
+  }, []);
+
   const handleNavigate = useCallback((tab: NavTab) => {
     setActiveTab(tab);
     setMountedTabs((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }));
@@ -153,6 +248,9 @@ export default function App() {
   };
 
   const isElevated = systemContext?.is_elevated ?? false;
+  const keepAwakeCountdown = formatRemainingCompact(
+    keepAwakeStatus?.remaining_secs ?? null,
+  );
 
   return (
     <div
@@ -165,7 +263,7 @@ export default function App() {
     >
       {/* 无边框一体化自定义标题栏 + 导航栏（42px，Fluent 2 清晰字号与字重） */}
       <header className="flex h-[42px] shrink-0 items-center justify-between">
-        {/* 左：品牌微标 + 水平导航 Tab */}
+        {/* 左：品牌微标 + 5 项水平导航 Tab */}
         <div className="flex h-full items-center pl-3.5">
           <div
             data-tauri-drag-region
@@ -239,7 +337,7 @@ export default function App() {
                 disabled={elevating}
                 onClick={handleQuickElevate}
                 className="slumber-btn"
-                title="以管理员权限重启 Slumber，解锁防息屏雷达与 Modern Standby 报告"
+                title="以管理员权限重启 Slumber，解锁电源锁治理、CPU 睿频与睡眠医生"
               >
                 {elevating ? (
                   <Loader2 className="h-3 w-3 animate-spin" />
@@ -344,7 +442,7 @@ export default function App() {
         </div>
       )}
 
-      {/* 主工作区（Inset Layer 1 Canvas，保留 Keep-Alive 保活切换） */}
+      {/* 主工作区（Inset Layer 1 Canvas，保留 5 页面 Keep-Alive 保活切换） */}
       <main className="min-h-0 flex-1 px-2.5 pb-1.5">
         <div className="slumber-workspace flex h-full w-full flex-col overflow-hidden select-text">
           {mountedTabs.overview && (
@@ -361,6 +459,10 @@ export default function App() {
                 systemContext={systemContext}
                 onNavigate={handleNavigate}
                 onRestartAdmin={handleQuickElevate}
+                displayState={displayState}
+                keepAwakeStatus={keepAwakeStatus}
+                onRefreshRateChange={setDisplayState}
+                onKeepAwakeChange={setKeepAwakeStatus}
               />
             </div>
           )}
@@ -391,8 +493,28 @@ export default function App() {
             >
               <PowerRequestsPage
                 isActive={activeTab === "requests"}
+                theme={theme}
                 isElevated={isElevated}
                 onRestartAdmin={handleRestartAdmin}
+                onKeepAwakeChange={setKeepAwakeStatus}
+              />
+            </div>
+          )}
+
+          {mountedTabs.automation && (
+            <div
+              className={
+                activeTab === "automation"
+                  ? "flex h-full min-h-0 flex-col overflow-y-auto"
+                  : "hidden"
+              }
+            >
+              <AutomationPage
+                theme={theme}
+                isElevated={isElevated}
+                onRestartAdmin={handleRestartAdmin}
+                onRefreshRateChange={setDisplayState}
+                onPowerSchemeChange={handlePowerSchemeChange}
               />
             </div>
           )}
@@ -418,7 +540,7 @@ export default function App() {
       >
         <div className="flex items-center gap-3.5 overflow-hidden">
           <span className="tnum font-medium text-[var(--text-secondary)]">
-            v{systemContext?.version || "0.1.0"}
+            v{systemContext?.version || "0.2.0"}
           </span>
           <span className="inline-flex items-center gap-1.5 truncate">
             <Laptop className="h-3.5 w-3.5 shrink-0" />
@@ -435,6 +557,37 @@ export default function App() {
         </div>
 
         <div className="flex shrink-0 items-center gap-3.5">
+          {keepAwakeStatus?.active && (
+            <button
+              type="button"
+              onClick={() => handleNavigate("requests")}
+              className="tnum inline-flex cursor-pointer items-center gap-1.5 font-medium transition-opacity hover:opacity-80"
+              style={{ color: "var(--sem-amber)" }}
+              title="Keep Awake 临时常亮运行中，点击前往防息屏雷达管理"
+            >
+              <span
+                className="h-1.5 w-1.5 rounded-full"
+                style={{ backgroundColor: "var(--sem-amber)" }}
+              />
+              <span>
+                常亮中
+                {keepAwakeCountdown ? ` ${keepAwakeCountdown}` : ""}
+              </span>
+            </button>
+          )}
+
+          {displayState && (
+            <button
+              type="button"
+              onClick={() => handleNavigate("automation")}
+              className="tnum inline-flex cursor-pointer items-center gap-1 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+              title={`当前主显示器：${displayState.width}×${displayState.height} @ ${displayState.current_hz}Hz，点击前往自动省电调整`}
+            >
+              <Monitor className="h-3 w-3" />
+              <span>{displayState.current_hz}Hz</span>
+            </button>
+          )}
+
           {activeTab === "overview" && (
             <span className="tnum inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
               <span

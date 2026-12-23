@@ -42,6 +42,18 @@ struct RawBatteryMetrics {
 
 static POWER_SCHEME_CACHE: OnceLock<Mutex<(String, Instant)>> = OnceLock::new();
 
+/// 主动失效当前电源计划缓存（在切换电源方案后调用，确保前端立即拿到最新方案名）。
+pub fn invalidate_power_scheme_cache() {
+    if let Some(cache) = POWER_SCHEME_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            guard.0.clear();
+            guard.1 = Instant::now()
+                .checked_sub(Duration::from_secs(60))
+                .unwrap_or_else(Instant::now);
+        }
+    }
+}
+
 /// 获取当前激活的电源计划名称（带 15 秒内存缓存，避免高频轮询产生子进程开销）。
 pub async fn get_active_power_scheme() -> String {
     let cache = POWER_SCHEME_CACHE.get_or_init(|| {

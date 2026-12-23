@@ -1,10 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type * as echarts from "echarts";
-import { FileUp, RefreshCw, RotateCcw } from "lucide-react";
+import {
+  CheckCircle2,
+  FileUp,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+  Sparkles,
+  Undo2,
+} from "lucide-react";
 import EChartBox from "../components/EChartBox";
 import ElevationBanner from "../components/ElevationBanner";
-import { getSleepDiagnostics, parseSleepstudyXml } from "../services/api";
-import type { SleepDiagnosticsData, SleepSession } from "../types/slumber";
+import {
+  applySleepDoctorPreset,
+  getSleepDiagnostics,
+  getSleepDoctorStatus,
+  listManageableWakeDevices,
+  parseSleepstudyXml,
+  restorePolicyBackup,
+  setDeviceWakeEnabled,
+  setHibernateEnabled,
+  updateSleepPolicy,
+} from "../services/api";
+import type {
+  ManageableWakeDevice,
+  SleepDiagnosticsData,
+  SleepDoctorStatus,
+  SleepPolicyKey,
+  SleepSession,
+} from "../types/slumber";
 
 interface SleepStudyPageProps {
   theme: "dark" | "light";
@@ -13,7 +38,39 @@ interface SleepStudyPageProps {
 }
 
 type ChartMetric = "drain_rate" | "wake_ms" | "drips";
-type InspectorTab = "session" | "offenders" | "devices";
+type InspectorTab = "session" | "offenders" | "devices" | "doctor";
+
+interface PolicyChoice {
+  value: number;
+  label: string;
+}
+
+const STANDBY_NETWORK_OPTIONS: PolicyChoice[] = [
+  { value: 0, label: "禁用" },
+  { value: 1, label: "启用" },
+  { value: 2, label: "由 Windows 管理" },
+];
+
+const HIBERNATE_AFTER_OPTIONS: PolicyChoice[] = [
+  { value: 0, label: "从不" },
+  { value: 900, label: "15 分钟" },
+  { value: 1800, label: "30 分钟" },
+  { value: 3600, label: "60 分钟" },
+  { value: 7200, label: "120 分钟" },
+];
+
+const WAKE_TIMERS_OPTIONS: PolicyChoice[] = [
+  { value: 0, label: "禁用" },
+  { value: 1, label: "启用" },
+  { value: 2, label: "仅重要" },
+];
+
+const LID_ACTION_OPTIONS: PolicyChoice[] = [
+  { value: 0, label: "不操作" },
+  { value: 1, label: "睡眠" },
+  { value: 2, label: "休眠" },
+  { value: 3, label: "关机" },
+];
 
 function formatDuration(secs: number): string {
   if (!Number.isFinite(secs) || secs <= 0) return "0m";
@@ -55,6 +112,71 @@ function formatMs(ms: number | null | undefined): string {
   return `${Math.round(ms)} ms`;
 }
 
+function buildDynamicOptions(
+  base: PolicyChoice[],
+  current: number | null,
+  unitType: "enum" | "secs",
+): PolicyChoice[] {
+  if (current === null || current === undefined) return base;
+  if (base.some((o) => o.value === current)) return base;
+  const label =
+    unitType === "secs"
+      ? current >= 60
+        ? `${Math.round(current / 60)} 分钟 (当前)`
+        : `${current} 秒 (当前)`
+      : `自定义 (${current})`;
+  return [...base, { value: current, label }];
+}
+
+function FluentToggle({
+  checked,
+  disabled,
+  loading,
+  isDark,
+  onChange,
+  ariaLabel,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  loading?: boolean;
+  isDark: boolean;
+  onChange: () => void;
+  ariaLabel: string;
+}) {
+  const thumbOnColor = isDark ? "#0b0c0e" : "#ffffff";
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={ariaLabel}
+      disabled={disabled || loading}
+      onClick={onChange}
+      className="relative inline-flex h-[18px] w-[34px] shrink-0 items-center rounded-full border transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50"
+      style={{
+        backgroundColor: checked ? "var(--accent)" : "var(--bg-control)",
+        borderColor: checked ? "transparent" : "var(--border-strong)",
+        cursor: disabled || loading ? "not-allowed" : "pointer",
+      }}
+    >
+      {loading ? (
+        <Loader2
+          className="mx-auto h-3 w-3 animate-spin"
+          style={{ color: checked ? thumbOnColor : "var(--text-secondary)" }}
+        />
+      ) : (
+        <span
+          className="inline-block h-[12px] w-[12px] rounded-full transition-transform duration-150"
+          style={{
+            transform: checked ? "translateX(18px)" : "translateX(2px)",
+            backgroundColor: checked ? thumbOnColor : "var(--text-secondary)",
+          }}
+        />
+      )}
+    </button>
+  );
+}
+
 export default function SleepStudyPage({
   theme,
   isElevated,
@@ -72,8 +194,32 @@ export default function SleepStudyPage({
   const [chartMetric, setChartMetric] = useState<ChartMetric>("drain_rate");
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("session");
 
+  // 唤醒外设治本状态
+  const [wakeDevices, setWakeDevices] = useState<ManageableWakeDevice[]>([]);
+  const [wakeLoading, setWakeLoading] = useState(false);
+  const [wakeError, setWakeError] = useState<string | null>(null);
+  const [togglingDevice, setTogglingDevice] = useState<string | null>(null);
+  const [wakeFeedback, setWakeFeedback] = useState<{
+    type: "ok" | "err";
+    text: string;
+  } | null>(null);
+
+  // 睡眠医生治本状态
+  const [doctorStatus, setDoctorStatus] = useState<SleepDoctorStatus | null>(
+    null,
+  );
+  const [doctorLoading, setDoctorLoading] = useState(false);
+  const [doctorError, setDoctorError] = useState<string | null>(null);
+  const [doctorBusy, setDoctorBusy] = useState<string | null>(null);
+  const [doctorFeedback, setDoctorFeedback] = useState<{
+    type: "ok" | "err";
+    text: string;
+  } | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const requestSeqRef = useRef(0);
+  const wakeSeqRef = useRef(0);
+  const doctorSeqRef = useRef(0);
 
   const applyDiagnosticsResult = useCallback(
     (result: SleepDiagnosticsData, fileName: string | null) => {
@@ -94,10 +240,12 @@ export default function SleepStudyPage({
         (s) =>
           s.drain_rate_per_hour !== null && s.drain_rate_per_hour !== undefined,
       ).length;
-      // S0ix 或耗电率覆盖率高时默认看耗电率/DRIPS；传统 S3 模式优先展示连续完整的唤醒耗时曲线
       if (hasDrips) {
         setChartMetric("drain_rate");
-      } else if (hasWakeMs && drainCount < Math.ceil(result.sessions.length * 0.5)) {
+      } else if (
+        hasWakeMs &&
+        drainCount < Math.ceil(result.sessions.length * 0.5)
+      ) {
         setChartMetric("wake_ms");
       } else if (drainCount > 0) {
         setChartMetric("drain_rate");
@@ -133,9 +281,203 @@ export default function SleepStudyPage({
     [applyDiagnosticsResult],
   );
 
+  const loadWakeDevices = useCallback(async () => {
+    const reqId = ++wakeSeqRef.current;
+    setWakeLoading(true);
+    setWakeError(null);
+    try {
+      const list = await listManageableWakeDevices();
+      if (reqId !== wakeSeqRef.current) return;
+      const sorted = [...list].sort((a, b) => {
+        if (a.wake_enabled !== b.wake_enabled) {
+          return a.wake_enabled ? -1 : 1;
+        }
+        return (a.friendly_name || a.name).localeCompare(
+          b.friendly_name || b.name,
+        );
+      });
+      setWakeDevices(sorted);
+    } catch (err) {
+      if (reqId !== wakeSeqRef.current) return;
+      setWakeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (reqId === wakeSeqRef.current) {
+        setWakeLoading(false);
+      }
+    }
+  }, []);
+
+  const loadSleepDoctor = useCallback(async () => {
+    const reqId = ++doctorSeqRef.current;
+    setDoctorLoading(true);
+    setDoctorError(null);
+    try {
+      const status = await getSleepDoctorStatus();
+      if (reqId !== doctorSeqRef.current) return;
+      setDoctorStatus(status);
+    } catch (err) {
+      if (reqId !== doctorSeqRef.current) return;
+      setDoctorError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (reqId === doctorSeqRef.current) {
+        setDoctorLoading(false);
+      }
+    }
+  }, []);
+
   useEffect(() => {
     void loadDiagnostics(false);
-  }, [loadDiagnostics, isElevated]);
+    void loadWakeDevices();
+    void loadSleepDoctor();
+  }, [loadDiagnostics, loadWakeDevices, loadSleepDoctor, isElevated]);
+
+  const handleToggleWakeDevice = async (dev: ManageableWakeDevice) => {
+    if (!isElevated) {
+      setWakeFeedback({
+        type: "err",
+        text: "切换外设唤醒权限需要管理员权限，请先点击上方提权重启。",
+      });
+      return;
+    }
+    const targetEnabled = !dev.wake_enabled;
+    setTogglingDevice(dev.name);
+    setWakeFeedback(null);
+    try {
+      await setDeviceWakeEnabled(dev.name, targetEnabled);
+      await loadWakeDevices();
+      setWakeFeedback({
+        type: "ok",
+        text: `已${targetEnabled ? "允许" : "禁止"}「${dev.friendly_name || dev.name}」唤醒计算机`,
+      });
+    } catch (err) {
+      setWakeFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setTogglingDevice(null);
+    }
+  };
+
+  const handlePolicyChange = async (
+    policyKey: SleepPolicyKey,
+    side: "ac" | "dc",
+    rawValue: string,
+  ) => {
+    if (!isElevated) {
+      setDoctorFeedback({
+        type: "err",
+        text: "修改系统电源策略需要管理员权限，请先提权重启。",
+      });
+      return;
+    }
+    const num = Number(rawValue);
+    if (!Number.isFinite(num)) return;
+
+    const busyKey = `${policyKey}:${side}`;
+    setDoctorBusy(busyKey);
+    setDoctorFeedback(null);
+    try {
+      const updated = await updateSleepPolicy(
+        policyKey,
+        side === "ac" ? num : null,
+        side === "dc" ? num : null,
+      );
+      setDoctorStatus(updated);
+      setDoctorFeedback({
+        type: "ok",
+        text: `已更新${side === "ac" ? "插电 (AC)" : "电池 (DC)"}策略并立即生效`,
+      });
+    } catch (err) {
+      setDoctorFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDoctorBusy(null);
+    }
+  };
+
+  const handleEnableHibernate = async () => {
+    if (!isElevated) {
+      setDoctorFeedback({
+        type: "err",
+        text: "开启系统休眠需要管理员权限，请先提权重启。",
+      });
+      return;
+    }
+    setDoctorBusy("hibernate_enable");
+    setDoctorFeedback(null);
+    try {
+      const updated = await setHibernateEnabled(true);
+      setDoctorStatus(updated);
+      setDoctorFeedback({
+        type: "ok",
+        text: "已开启 Windows 休眠（S4）支持",
+      });
+    } catch (err) {
+      setDoctorFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDoctorBusy(null);
+    }
+  };
+
+  const handleApplyPreset = async () => {
+    if (!isElevated) {
+      setDoctorFeedback({
+        type: "err",
+        text: "一键应用防背包发烫方案需要管理员权限，请先提权重启。",
+      });
+      return;
+    }
+    setDoctorBusy("preset");
+    setDoctorFeedback(null);
+    try {
+      const updated = await applySleepDoctorPreset();
+      setDoctorStatus(updated);
+      setDoctorFeedback({
+        type: "ok",
+        text: "已应用防背包发烫方案，原始策略已自动备份",
+      });
+    } catch (err) {
+      setDoctorFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDoctorBusy(null);
+    }
+  };
+
+  const handleRestoreBackup = async () => {
+    if (!isElevated) {
+      setDoctorFeedback({
+        type: "err",
+        text: "恢复修改前默认设置需要管理员权限，请先提权重启。",
+      });
+      return;
+    }
+    setDoctorBusy("restore");
+    setDoctorFeedback(null);
+    try {
+      const updated = await restorePolicyBackup();
+      setDoctorStatus(updated);
+      setDoctorFeedback({
+        type: "ok",
+        text: "已恢复修改前的原始电源策略",
+      });
+    } catch (err) {
+      setDoctorFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDoctorBusy(null);
+    }
+  };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -162,6 +504,12 @@ export default function SleepStudyPage({
     }
   };
 
+  const handleRefreshAll = () => {
+    void loadDiagnostics(true);
+    void loadWakeDevices();
+    void loadSleepDoctor();
+  };
+
   const filteredSessions = useMemo(() => {
     const list = data?.sessions ?? [];
     return onlyAbnormal ? list.filter((s) => s.is_abnormal) : list;
@@ -183,7 +531,8 @@ export default function SleepStudyPage({
         ? sessions.reduce((acc, s) => acc + s.duration_secs, 0) / total
         : 0;
     const drainList = sessions.filter(
-      (s) => s.drain_rate_per_hour !== null && s.drain_rate_per_hour !== undefined,
+      (s) =>
+        s.drain_rate_per_hour !== null && s.drain_rate_per_hour !== undefined,
     );
     const avgDrainRate =
       drainList.length > 0
@@ -219,6 +568,11 @@ export default function SleepStudyPage({
       topOffender: data?.top_offenders[0] ?? null,
     };
   }, [data]);
+
+  const wakeArmedCount = useMemo(
+    () => wakeDevices.filter((d) => d.wake_enabled).length,
+    [wakeDevices],
+  );
 
   const chartSessions = useMemo(() => {
     const sessions = data?.sessions ?? [];
@@ -306,7 +660,7 @@ export default function SleepStudyPage({
         axisTick: { show: false },
         axisLabel: {
           color: axisColor,
-          fontSize: 11.5,
+          fontSize: 12,
           fontFamily: uiFont,
           hideOverlap: true,
         },
@@ -316,11 +670,11 @@ export default function SleepStudyPage({
           type: "value",
           name: "小时",
           splitNumber: 3,
-          nameTextStyle: { color: axisColor, fontSize: 11.5, fontFamily: uiFont },
+          nameTextStyle: { color: axisColor, fontSize: 12, fontFamily: uiFont },
           splitLine: { lineStyle: { color: gridColor } },
           axisLabel: {
             color: axisColor,
-            fontSize: 11.5,
+            fontSize: 12,
             fontFamily: uiFont,
           },
         },
@@ -330,11 +684,11 @@ export default function SleepStudyPage({
           splitNumber: 3,
           min: chartMetric === "drips" ? 0 : undefined,
           max: chartMetric === "drips" ? 100 : undefined,
-          nameTextStyle: { color: axisColor, fontSize: 11.5, fontFamily: uiFont },
+          nameTextStyle: { color: axisColor, fontSize: 12, fontFamily: uiFont },
           splitLine: { show: false },
           axisLabel: {
             color: axisColor,
-            fontSize: 11.5,
+            fontSize: 12,
             fontFamily: uiFont,
           },
         },
@@ -381,6 +735,12 @@ export default function SleepStudyPage({
       : data?.capabilities.active_mode === "s3"
         ? "传统待机 (S3)"
         : "睡眠诊断";
+
+  const selectStyle: React.CSSProperties = {
+    backgroundColor: "var(--bg-control)",
+    borderColor: "var(--border-hairline)",
+    color: "var(--text-primary)",
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -494,7 +854,7 @@ export default function SleepStudyPage({
 
           <button
             type="button"
-            onClick={() => void loadDiagnostics(true)}
+            onClick={handleRefreshAll}
             disabled={refreshing || loading}
             className="slumber-btn"
           >
@@ -507,7 +867,9 @@ export default function SleepStudyPage({
       </div>
 
       {/* S0ix 提权 InfoBar / 错误条 */}
-      {((!importedFileName && data?.requires_elevation_for_s0ix && !isElevated) ||
+      {((!importedFileName &&
+        data?.requires_elevation_for_s0ix &&
+        !isElevated) ||
         error) && (
         <div
           className="shrink-0 space-y-2 border-b px-3.5 py-2"
@@ -523,10 +885,7 @@ export default function SleepStudyPage({
               />
             )}
           {error && (
-            <div
-              className="text-[12px]"
-              style={{ color: "var(--sem-rose)" }}
-            >
+            <div className="text-[12px]" style={{ color: "var(--sem-rose)" }}>
               采集异常：{error}
             </div>
           )}
@@ -549,7 +908,7 @@ export default function SleepStudyPage({
         </div>
 
         <div
-          className="grid shrink-0 grid-cols-4 border-t px-4 py-3 lg:w-[340px] lg:grid-cols-2 lg:gap-x-4 lg:gap-y-3 lg:border-t-0 lg:border-l"
+          className="grid shrink-0 grid-cols-4 border-t px-4 py-3 lg:w-[360px] lg:grid-cols-2 lg:gap-x-4 lg:gap-y-3 lg:border-t-0 lg:border-l"
           style={{ borderColor: "var(--border-hairline)" }}
         >
           <div>
@@ -625,7 +984,7 @@ export default function SleepStudyPage({
         </div>
       </div>
 
-      {/* 下半主体：Argus Master-Detail（左侧 34px 高清晰表 + 右侧 340px 检查器） */}
+      {/* 下半主体：Argus Master-Detail（左侧高清晰表 + 右侧 340px 4 格检查器） */}
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         {/* 左侧高密度会话表 */}
         <div className="min-h-0 flex-1 overflow-y-auto">
@@ -740,13 +1099,13 @@ export default function SleepStudyPage({
           </table>
         </div>
 
-        {/* 右侧 340px 检查器（会话详情 / 元凶排行 / 可唤醒外设） */}
+        {/* 右侧 360px 检查器（会话详情 / 元凶 / 唤醒外设 / 睡眠医生） */}
         <aside
-          className="flex min-h-0 w-full shrink-0 flex-col border-t lg:w-[340px] lg:border-t-0 lg:border-l"
+          className="flex min-h-0 w-full shrink-0 flex-col border-t lg:w-[360px] lg:border-t-0 lg:border-l"
           style={{ borderColor: "var(--border-hairline)" }}
         >
           <div
-            className="flex shrink-0 items-center justify-between border-b px-3 py-2"
+            className="flex shrink-0 items-center justify-between border-b px-2.5 py-2"
             style={{ borderColor: "var(--border-hairline)" }}
           >
             <div className="slumber-segmented w-full justify-between">
@@ -754,7 +1113,7 @@ export default function SleepStudyPage({
                 type="button"
                 data-active={inspectorTab === "session"}
                 onClick={() => setInspectorTab("session")}
-                className="slumber-segmented-item flex-1"
+                className="slumber-segmented-item flex-1 whitespace-nowrap !px-1.5"
               >
                 会话详情
               </button>
@@ -762,22 +1121,31 @@ export default function SleepStudyPage({
                 type="button"
                 data-active={inspectorTab === "offenders"}
                 onClick={() => setInspectorTab("offenders")}
-                className="slumber-segmented-item flex-1"
+                className="slumber-segmented-item flex-1 whitespace-nowrap !px-1.5"
               >
-                元凶 ({data?.top_offenders.length ?? 0})
+                元凶
               </button>
               <button
                 type="button"
                 data-active={inspectorTab === "devices"}
                 onClick={() => setInspectorTab("devices")}
-                className="slumber-segmented-item flex-1"
+                className="slumber-segmented-item flex-1 whitespace-nowrap !px-1.5"
               >
-                唤醒外设 ({data?.wake_armed_devices.length ?? 0})
+                唤醒外设
+              </button>
+              <button
+                type="button"
+                data-active={inspectorTab === "doctor"}
+                onClick={() => setInspectorTab("doctor")}
+                className="slumber-segmented-item flex-1 whitespace-nowrap !px-1.5"
+              >
+                睡眠医生
               </button>
             </div>
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto p-4 text-[13px]">
+            {/* Tab 1: 会话详情 */}
             {inspectorTab === "session" && (
               <>
                 {selectedSession ? (
@@ -946,6 +1314,7 @@ export default function SleepStudyPage({
               </>
             )}
 
+            {/* Tab 2: 元凶排行 */}
             {inspectorTab === "offenders" && (
               <div className="space-y-3.5">
                 {(data?.top_offenders ?? []).length === 0 ? (
@@ -969,7 +1338,7 @@ export default function SleepStudyPage({
                             : `${off.hit_count} 次`}
                         </span>
                       </div>
-                      <div className="font-code mt-0.5 truncate text-[11.5px] text-[var(--text-muted)]">
+                      <div className="font-code mt-0.5 truncate text-[12px] text-[var(--text-muted)]">
                         {off.name}
                       </div>
                       <p className="mt-1.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
@@ -981,30 +1350,142 @@ export default function SleepStudyPage({
               </div>
             )}
 
+            {/* Tab 3: 可配置唤醒外设（就地开关治理） */}
             {inspectorTab === "devices" && (
-              <div className="space-y-3.5">
-                {(data?.wake_armed_devices ?? []).length === 0 ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="tnum text-[12px] text-[var(--text-muted)]">
+                    已开启唤醒{" "}
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      {wakeArmedCount}
+                    </span>{" "}
+                    / 共 {wakeDevices.length} 项
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadWakeDevices()}
+                    disabled={wakeLoading}
+                    className="slumber-btn !h-6 !px-2 !text-[12px]"
+                  >
+                    <RefreshCw
+                      className={`h-3 w-3 ${wakeLoading ? "animate-spin" : ""}`}
+                    />
+                    刷新
+                  </button>
+                </div>
+
+                {!isElevated && (
+                  <div
+                    className="flex items-center justify-between gap-2 rounded-[5px] border px-2.5 py-2 text-[12px]"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      borderColor: "var(--border-hairline)",
+                      borderLeftWidth: "3px",
+                      borderLeftColor: "var(--sem-amber)",
+                    }}
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
+                      <ShieldAlert
+                        className="h-3.5 w-3.5 shrink-0"
+                        style={{ color: "var(--sem-amber)" }}
+                      />
+                      <span className="truncate">切换唤醒权限需管理员权限</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onRestartAdmin}
+                      className="slumber-btn slumber-btn-accent !h-6 shrink-0 !px-2 !text-[12px]"
+                    >
+                      提权
+                    </button>
+                  </div>
+                )}
+
+                {wakeFeedback && (
+                  <div
+                    className="flex items-start gap-1.5 rounded-[5px] px-2.5 py-1.5 text-[12px]"
+                    style={{
+                      backgroundColor:
+                        wakeFeedback.type === "ok"
+                          ? "var(--sem-green-bg)"
+                          : "var(--sem-rose-bg)",
+                      color:
+                        wakeFeedback.type === "ok"
+                          ? "var(--sem-green)"
+                          : "var(--sem-rose)",
+                    }}
+                  >
+                    {wakeFeedback.type === "ok" && (
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span className="break-words">{wakeFeedback.text}</span>
+                  </div>
+                )}
+
+                {wakeError && (
+                  <div
+                    className="text-[12px]"
+                    style={{ color: "var(--sem-rose)" }}
+                  >
+                    加载外设列表失败：{wakeError}
+                  </div>
+                )}
+
+                {wakeLoading && wakeDevices.length === 0 ? (
+                  <div className="flex items-center justify-center gap-2 py-8 text-[12.5px] text-[var(--text-muted)]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    正在读取可唤醒硬件设备...
+                  </div>
+                ) : wakeDevices.length === 0 ? (
                   <div className="py-6 text-center text-[var(--text-muted)]">
-                    当前无启用唤醒权限的外设
+                    未检测到支持配置唤醒权限的外设
                   </div>
                 ) : (
-                  data?.wake_armed_devices.map((dev, idx) => (
-                    <div
-                      key={`${dev.name}-${idx}`}
-                      className="border-b pb-3 last:border-b-0"
-                      style={{ borderColor: "var(--border-subtle)" }}
-                    >
-                      <div className="font-semibold text-[var(--text-primary)]">
-                        {dev.friendly_name}
-                      </div>
-                      <div className="font-code mt-0.5 break-all text-[11.5px] text-[var(--text-muted)]">
-                        {dev.name}
-                      </div>
-                      <p className="mt-1.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
-                        {dev.advice}
-                      </p>
-                    </div>
-                  ))
+                  <div className="divide-y divide-[var(--border-subtle)]">
+                    {wakeDevices.map((dev) => {
+                      const isToggling = togglingDevice === dev.name;
+                      return (
+                        <div
+                          key={dev.name}
+                          className="py-3 first:pt-1 last:pb-1"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                  style={{
+                                    backgroundColor: dev.wake_enabled
+                                      ? "var(--sem-amber)"
+                                      : "var(--text-muted)",
+                                  }}
+                                />
+                                <span className="truncate font-semibold text-[var(--text-primary)]">
+                                  {dev.friendly_name || dev.name}
+                                </span>
+                              </div>
+                              <div className="font-code mt-0.5 break-all text-[12px] text-[var(--text-muted)]">
+                                {dev.name}
+                              </div>
+                            </div>
+                            <FluentToggle
+                              checked={dev.wake_enabled}
+                              disabled={!isElevated}
+                              loading={isToggling}
+                              isDark={isDark}
+                              onChange={() => void handleToggleWakeDevice(dev)}
+                              ariaLabel={`切换 ${dev.friendly_name || dev.name} 唤醒权限`}
+                            />
+                          </div>
+                          {dev.advice && (
+                            <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+                              {dev.advice}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
 
                 {(data?.wake_timers ?? []).length > 0 && (
@@ -1024,6 +1505,498 @@ export default function SleepStudyPage({
                     </div>
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* Tab 4: 睡眠医生（4 项治本策略 + 一键防背包发烫方案 + 一键回滚） */}
+            {inspectorTab === "doctor" && (
+              <div className="space-y-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="section-title">睡眠策略体检</span>
+                  <button
+                    type="button"
+                    onClick={() => void loadSleepDoctor()}
+                    disabled={doctorLoading || doctorBusy !== null}
+                    className="slumber-btn !h-6 !px-2 !text-[12px]"
+                  >
+                    <RefreshCw
+                      className={`h-3 w-3 ${doctorLoading ? "animate-spin" : ""}`}
+                    />
+                    刷新
+                  </button>
+                </div>
+
+                {!isElevated && (
+                  <div
+                    className="flex items-center justify-between gap-2 rounded-[5px] border px-2.5 py-2 text-[12px]"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      borderColor: "var(--border-hairline)",
+                      borderLeftWidth: "3px",
+                      borderLeftColor: "var(--sem-amber)",
+                    }}
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
+                      <ShieldAlert
+                        className="h-3.5 w-3.5 shrink-0"
+                        style={{ color: "var(--sem-amber)" }}
+                      />
+                      <span className="truncate">修改睡眠策略需管理员权限</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onRestartAdmin}
+                      className="slumber-btn slumber-btn-accent !h-6 shrink-0 !px-2 !text-[12px]"
+                    >
+                      提权
+                    </button>
+                  </div>
+                )}
+
+                {/* 一键治本行动区 */}
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleApplyPreset()}
+                    disabled={!isElevated || doctorBusy !== null}
+                    className="slumber-btn slumber-btn-accent w-full"
+                  >
+                    {doctorBusy === "preset" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    一键应用防背包发烫方案
+                  </button>
+
+                  {doctorStatus?.has_backup && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRestoreBackup()}
+                      disabled={!isElevated || doctorBusy !== null}
+                      className="slumber-btn w-full"
+                    >
+                      {doctorBusy === "restore" ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Undo2 className="h-3.5 w-3.5" />
+                      )}
+                      恢复修改前默认设置
+                    </button>
+                  )}
+
+                  <p className="text-[12px] leading-relaxed text-[var(--text-muted)]">
+                    方案：电池模式禁用待机联网与唤醒定时器，支持休眠时设为 30 分钟转休眠；首次写入前自动备份原始配置。
+                  </p>
+                </div>
+
+                {doctorFeedback && (
+                  <div
+                    className="flex items-start gap-1.5 rounded-[5px] px-2.5 py-1.5 text-[12px]"
+                    style={{
+                      backgroundColor:
+                        doctorFeedback.type === "ok"
+                          ? "var(--sem-green-bg)"
+                          : "var(--sem-rose-bg)",
+                      color:
+                        doctorFeedback.type === "ok"
+                          ? "var(--sem-green)"
+                          : "var(--sem-rose)",
+                    }}
+                  >
+                    {doctorFeedback.type === "ok" && (
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span className="break-words">{doctorFeedback.text}</span>
+                  </div>
+                )}
+
+                {doctorError && (
+                  <div
+                    className="text-[12px]"
+                    style={{ color: "var(--sem-rose)" }}
+                  >
+                    读取睡眠策略失败：{doctorError}
+                  </div>
+                )}
+
+                {doctorLoading && !doctorStatus ? (
+                  <div className="flex items-center justify-center gap-2 py-8 text-[12.5px] text-[var(--text-muted)]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    正在读取当前系统电源策略...
+                  </div>
+                ) : doctorStatus ? (
+                  <div
+                    className="divide-y divide-[var(--border-subtle)] border-t"
+                    style={{ borderColor: "var(--border-hairline)" }}
+                  >
+                    {/* 1. 待机网络连接性 */}
+                    <div className="space-y-2 py-3">
+                      <div>
+                        <div className="font-semibold text-[var(--text-primary)]">
+                          待机网络连接性
+                        </div>
+                        <div className="text-[12px] text-[var(--text-muted)]">
+                          现代待机下保持联网易引发后台下载与背包发烫
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="space-y-1">
+                          <span className="block text-[12px] text-[var(--text-muted)]">
+                            插电 (AC)
+                          </span>
+                          <select
+                            value={doctorStatus.standby_network_ac ?? ""}
+                            disabled={
+                              !isElevated ||
+                              doctorBusy !== null ||
+                              doctorStatus.standby_network_ac === null
+                            }
+                            onChange={(e) =>
+                              void handlePolicyChange(
+                                "standby_network",
+                                "ac",
+                                e.target.value,
+                              )
+                            }
+                            className="h-7 w-full rounded-[5px] border px-2 text-[12px] disabled:opacity-55"
+                            style={selectStyle}
+                          >
+                            {doctorStatus.standby_network_ac === null && (
+                              <option value="">不支持</option>
+                            )}
+                            {buildDynamicOptions(
+                              STANDBY_NETWORK_OPTIONS,
+                              doctorStatus.standby_network_ac,
+                              "enum",
+                            ).map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="space-y-1">
+                          <span className="block text-[12px] text-[var(--text-muted)]">
+                            电池 (DC)
+                          </span>
+                          <select
+                            value={doctorStatus.standby_network_dc ?? ""}
+                            disabled={
+                              !isElevated ||
+                              doctorBusy !== null ||
+                              doctorStatus.standby_network_dc === null
+                            }
+                            onChange={(e) =>
+                              void handlePolicyChange(
+                                "standby_network",
+                                "dc",
+                                e.target.value,
+                              )
+                            }
+                            className="h-7 w-full rounded-[5px] border px-2 text-[12px] disabled:opacity-55"
+                            style={selectStyle}
+                          >
+                            {doctorStatus.standby_network_dc === null && (
+                              <option value="">不支持</option>
+                            )}
+                            {buildDynamicOptions(
+                              STANDBY_NETWORK_OPTIONS,
+                              doctorStatus.standby_network_dc,
+                              "enum",
+                            ).map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* 2. 睡眠后自动转休眠 */}
+                    <div className="space-y-2 py-3">
+                      <div>
+                        <div className="font-semibold text-[var(--text-primary)]">
+                          睡眠后自动转休眠
+                        </div>
+                        <div className="text-[12px] text-[var(--text-muted)]">
+                          超时写入硬盘并彻底断电（S4），消除过夜掉电
+                        </div>
+                      </div>
+
+                      {!doctorStatus.supports_hibernate && (
+                        <div
+                          className="flex items-center justify-between gap-2 rounded-[5px] border px-2.5 py-1.5 text-[12px]"
+                          style={{
+                            backgroundColor: "var(--bg-surface)",
+                            borderColor: "var(--border-hairline)",
+                          }}
+                        >
+                          <span className="text-[var(--text-secondary)]">
+                            当前未启用休眠
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleEnableHibernate()}
+                            disabled={!isElevated || doctorBusy !== null}
+                            className="slumber-btn !h-6 shrink-0 !px-2 !text-[12px]"
+                            style={{
+                              borderColor: "var(--accent-border)",
+                              color: "var(--accent)",
+                            }}
+                          >
+                            {doctorBusy === "hibernate_enable" && (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            )}
+                            一键开启休眠
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="space-y-1">
+                          <span className="block text-[12px] text-[var(--text-muted)]">
+                            插电 (AC)
+                          </span>
+                          <select
+                            value={doctorStatus.hibernate_after_ac_secs ?? ""}
+                            disabled={
+                              !isElevated ||
+                              doctorBusy !== null ||
+                              doctorStatus.hibernate_after_ac_secs === null
+                            }
+                            onChange={(e) =>
+                              void handlePolicyChange(
+                                "hibernate_after",
+                                "ac",
+                                e.target.value,
+                              )
+                            }
+                            className="tnum h-7 w-full rounded-[5px] border px-2 text-[12px] disabled:opacity-55"
+                            style={selectStyle}
+                          >
+                            {doctorStatus.hibernate_after_ac_secs === null && (
+                              <option value="">不可用</option>
+                            )}
+                            {buildDynamicOptions(
+                              HIBERNATE_AFTER_OPTIONS,
+                              doctorStatus.hibernate_after_ac_secs,
+                              "secs",
+                            ).map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="space-y-1">
+                          <span className="block text-[12px] text-[var(--text-muted)]">
+                            电池 (DC)
+                          </span>
+                          <select
+                            value={doctorStatus.hibernate_after_dc_secs ?? ""}
+                            disabled={
+                              !isElevated ||
+                              doctorBusy !== null ||
+                              doctorStatus.hibernate_after_dc_secs === null
+                            }
+                            onChange={(e) =>
+                              void handlePolicyChange(
+                                "hibernate_after",
+                                "dc",
+                                e.target.value,
+                              )
+                            }
+                            className="tnum h-7 w-full rounded-[5px] border px-2 text-[12px] disabled:opacity-55"
+                            style={selectStyle}
+                          >
+                            {doctorStatus.hibernate_after_dc_secs === null && (
+                              <option value="">不可用</option>
+                            )}
+                            {buildDynamicOptions(
+                              HIBERNATE_AFTER_OPTIONS,
+                              doctorStatus.hibernate_after_dc_secs,
+                              "secs",
+                            ).map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* 3. 允许唤醒定时器 */}
+                    <div className="space-y-2 py-3">
+                      <div>
+                        <div className="font-semibold text-[var(--text-primary)]">
+                          允许唤醒定时器
+                        </div>
+                        <div className="text-[12px] text-[var(--text-muted)]">
+                          禁止计划任务与 Windows 更新在半夜自动唤醒
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="space-y-1">
+                          <span className="block text-[12px] text-[var(--text-muted)]">
+                            插电 (AC)
+                          </span>
+                          <select
+                            value={doctorStatus.wake_timers_ac ?? ""}
+                            disabled={
+                              !isElevated ||
+                              doctorBusy !== null ||
+                              doctorStatus.wake_timers_ac === null
+                            }
+                            onChange={(e) =>
+                              void handlePolicyChange(
+                                "wake_timers",
+                                "ac",
+                                e.target.value,
+                              )
+                            }
+                            className="h-7 w-full rounded-[5px] border px-2 text-[12px] disabled:opacity-55"
+                            style={selectStyle}
+                          >
+                            {doctorStatus.wake_timers_ac === null && (
+                              <option value="">不可用</option>
+                            )}
+                            {buildDynamicOptions(
+                              WAKE_TIMERS_OPTIONS,
+                              doctorStatus.wake_timers_ac,
+                              "enum",
+                            ).map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="space-y-1">
+                          <span className="block text-[12px] text-[var(--text-muted)]">
+                            电池 (DC)
+                          </span>
+                          <select
+                            value={doctorStatus.wake_timers_dc ?? ""}
+                            disabled={
+                              !isElevated ||
+                              doctorBusy !== null ||
+                              doctorStatus.wake_timers_dc === null
+                            }
+                            onChange={(e) =>
+                              void handlePolicyChange(
+                                "wake_timers",
+                                "dc",
+                                e.target.value,
+                              )
+                            }
+                            className="h-7 w-full rounded-[5px] border px-2 text-[12px] disabled:opacity-55"
+                            style={selectStyle}
+                          >
+                            {doctorStatus.wake_timers_dc === null && (
+                              <option value="">不可用</option>
+                            )}
+                            {buildDynamicOptions(
+                              WAKE_TIMERS_OPTIONS,
+                              doctorStatus.wake_timers_dc,
+                              "enum",
+                            ).map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* 4. 合盖动作 */}
+                    <div className="space-y-2 py-3">
+                      <div>
+                        <div className="font-semibold text-[var(--text-primary)]">
+                          合盖动作
+                        </div>
+                        <div className="text-[12px] text-[var(--text-muted)]">
+                          合上笔记本盖子时系统执行的电源动作
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="space-y-1">
+                          <span className="block text-[12px] text-[var(--text-muted)]">
+                            插电 (AC)
+                          </span>
+                          <select
+                            value={doctorStatus.lid_action_ac ?? ""}
+                            disabled={
+                              !isElevated ||
+                              doctorBusy !== null ||
+                              doctorStatus.lid_action_ac === null
+                            }
+                            onChange={(e) =>
+                              void handlePolicyChange(
+                                "lid_action",
+                                "ac",
+                                e.target.value,
+                              )
+                            }
+                            className="h-7 w-full rounded-[5px] border px-2 text-[12px] disabled:opacity-55"
+                            style={selectStyle}
+                          >
+                            {doctorStatus.lid_action_ac === null && (
+                              <option value="">不可用</option>
+                            )}
+                            {buildDynamicOptions(
+                              LID_ACTION_OPTIONS,
+                              doctorStatus.lid_action_ac,
+                              "enum",
+                            ).map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="space-y-1">
+                          <span className="block text-[12px] text-[var(--text-muted)]">
+                            电池 (DC)
+                          </span>
+                          <select
+                            value={doctorStatus.lid_action_dc ?? ""}
+                            disabled={
+                              !isElevated ||
+                              doctorBusy !== null ||
+                              doctorStatus.lid_action_dc === null
+                            }
+                            onChange={(e) =>
+                              void handlePolicyChange(
+                                "lid_action",
+                                "dc",
+                                e.target.value,
+                              )
+                            }
+                            className="h-7 w-full rounded-[5px] border px-2 text-[12px] disabled:opacity-55"
+                            style={selectStyle}
+                          >
+                            {doctorStatus.lid_action_dc === null && (
+                              <option value="">不可用</option>
+                            )}
+                            {buildDynamicOptions(
+                              LID_ACTION_OPTIONS,
+                              doctorStatus.lid_action_dc,
+                              "enum",
+                            ).map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             )}
           </div>

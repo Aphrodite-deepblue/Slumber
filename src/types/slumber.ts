@@ -1,5 +1,12 @@
 export type ThemeMode = "dark" | "light";
 
+export type NavTab =
+  | "overview"
+  | "sleep"
+  | "requests"
+  | "automation"
+  | "battery";
+
 export interface SystemContext {
   app_name: string;
   version: string;
@@ -139,4 +146,104 @@ export interface PowerRequestsData {
   items: PowerRequestItem[];
   raw_notice: string | null;
   scanned_at_ms: number;
+}
+
+/* ============================================================================
+ * v0.2.0 治本闭环与自动省电契约（与 Rust 后端 snake_case 1:1 匹配）
+ * ========================================================================== */
+
+export interface AutomationConfig {
+  auto_refresh_enabled: boolean;
+  ac_refresh_hz: number;
+  dc_refresh_hz: number;
+  skip_refresh_in_fullscreen: boolean;
+  auto_scheme_enabled: boolean;
+  ac_scheme_guid: string | null;
+  dc_scheme_guid: string | null;
+  close_to_tray: boolean;
+  start_minimized: boolean;
+  sleep_drain_alert_enabled: boolean;
+  sleep_drain_alert_threshold_pct_per_hr: number;
+  charger_underpower_alert_enabled: boolean;
+}
+
+export interface DisplayRefreshState {
+  device_name: string;
+  width: number;
+  height: number;
+  current_hz: number;
+  supported_hz: number[];
+}
+
+export interface PowerSchemeInfo {
+  guid: string;
+  name: string;
+  is_active: boolean;
+}
+
+export interface PolicyOption {
+  index: number;
+  label: string;
+}
+
+export interface CpuBoostState {
+  ac_index: number;
+  dc_index: number;
+  ac_label: string;
+  dc_label: string;
+  available_modes: PolicyOption[];
+}
+
+export interface ManageableWakeDevice {
+  name: string;
+  friendly_name: string;
+  category: string;
+  advice: string;
+  wake_enabled: boolean;
+}
+
+export type SleepPolicyKey =
+  | "standby_network"
+  | "hibernate_after"
+  | "wake_timers"
+  | "lid_action";
+
+export interface SleepDoctorStatus {
+  supports_s0ix: boolean;
+  supports_hibernate: boolean;
+  standby_network_ac: number | null;
+  standby_network_dc: number | null;
+  hibernate_after_ac_secs: number | null;
+  hibernate_after_dc_secs: number | null;
+  wake_timers_ac: number | null;
+  wake_timers_dc: number | null;
+  lid_action_ac: number | null;
+  lid_action_dc: number | null;
+  has_backup: boolean;
+}
+
+export interface PowerRequestOverride {
+  caller_type: string;
+  target: string;
+  request_types: string[];
+}
+
+export type KeepAwakeMode = "off" | "indefinite" | "timed" | "process" | string;
+
+export interface KeepAwakeStatus {
+  active: boolean;
+  mode: KeepAwakeMode;
+  keep_display_on: boolean;
+  stop_on_battery: boolean;
+  target_process: string | null;
+  remaining_secs: number | null;
+  started_at_ms: number | null;
+}
+
+export interface KeepAwakeRequest {
+  mode: KeepAwakeMode;
+  duration_mins?: number | null;
+  target_process?: string | null;
+  keep_display_on: boolean;
+  stop_on_battery: boolean;
 }

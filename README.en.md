@@ -4,9 +4,9 @@
 
 # Slumber
 
-**Modern, lightweight Windows 10/11 power, sleep & battery diagnostics.**
+**Modern, lightweight, cross-brand Windows 10/11 laptop power automation, sleep remediation & battery diagnostics.**
 
-Built with **Rust + Tauri 2 + Native Win32 IOCTL** — fast, low-overhead, Windows 11 Fluent 2 aesthetic, **zero telemetry**.
+Built with **Rust + Tauri 2 + Native Win32 APIs** — diagnose & **fix** Modern Standby drain in one click, **auto-switch refresh rate & power scheme on AC/DC**, live wattage system tray, and no-admin **Keep Awake** — all in a **2.94 MB** installer with **zero kernel drivers** and **zero telemetry**.
 
 [简体中文](README.md) &nbsp;|&nbsp; **English**
 
@@ -21,7 +21,7 @@ Built with **Rust + Tauri 2 + Native Win32 IOCTL** — fast, low-overhead, Windo
     <img src="https://img.shields.io/badge/License-MIT-3ecf8e?style=flat-square" alt="MIT License" />
   </a>
   <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%202-f74c00?style=flat-square" alt="Rust + Tauri 2" />
-  <img src="https://img.shields.io/badge/Installer-2.46%20MB-8b7cf6?style=flat-square" alt="2.46 MB Installer" />
+  <img src="https://img.shields.io/badge/Installer-2.94%20MB-8b7cf6?style=flat-square" alt="2.94 MB Installer" />
   <img src="https://img.shields.io/badge/Telemetry-Zero-2ea043?style=flat-square" alt="Zero Telemetry" />
 </p>
 
@@ -50,42 +50,73 @@ Built with **Rust + Tauri 2 + Native Win32 IOCTL** — fast, low-overhead, Windo
 
 ## Why Slumber?
 
-Windows laptops hide rich hardware telemetry behind cryptic command-line utilities (`powercfg /sleepstudy`, `powercfg /batteryreport`, `powercfg /requests`) and raw XML event logs. When your laptop **drains 20% overnight in your backpack**, **refuses to turn off the display**, or **loses battery health**, diagnosing the root cause shouldn't feel like forensic archaeology.
+Windows laptop owners have long dealt with fragmented power management:
+- **Laptops baking in backpacks**: Modern Standby (S0ix) network wakes, USB mouse/NIC phantom wakes, and overnight update timers — leaving you digging through Device Manager, registry keys, and `powercfg` commands.
+- **No universal "unplug to save battery" engine**: While ASUS has G-Helper and Legion has LLT, owners of ThinkPad, Dell XPS, HP, Surface, Razer, Framework, and other laptops still stitch together `QRes` + Task Scheduler + batch scripts just to drop to 60Hz and tame CPU Turbo Boost on battery.
+- **Disconnected anti-sleep & Keep Awake tools**: Finding stubborn wake locks requires CLI commands, ignoring them requires `powercfg /requestsoverride`, and staying awake during downloads/builds means installing another heavy utility.
 
-| Pain Point | Native Windows Experience | With **Slumber** |
+**Slumber v0.2.0** unifies diagnostics, one-click remediation, AC/DC power automation, and live system tray telemetry in a single native 2.94 MB app that works on **any Windows 10/11 laptop**:
+
+| Everyday Pain Point | Native Windows / DIY Workaround | With **Slumber** |
 | :--- | :--- | :--- |
-| **Overnight sleep drain & phantom wakes** | Manually run `powercfg /sleepstudy` and dig through raw HTML / Event Viewer XML | **Dual-mode S0ix & S3 engine**: interactive timeline, wake-duration breakdown, heatmapped drain rates & human-readable offender diagnosis |
-| **Screen won't turn off / won't sleep** | Open Admin Terminal and repeatedly run `powercfg /requests` | **Power Requests Radar**: real-time 3s polling grouped by `DISPLAY`, `SYSTEM`, `AWAYMODE`, `EXECUTION` |
-| **Real-time wattage & battery wear** | Not shown in Task Manager; `batteryreport` generates a flat table | **Native Win32 IOCTL telemetry** (<0.5 ms, near-0% CPU) + multi-year capacity & cycle degradation curves |
-| **Admin elevation friction** | Commands silently fail or demand launching an elevated shell every time | **Graceful degradation**: instant launch in standard user mode + **one-click UAC restart** when admin telemetry is needed |
+| **Backpack overheating & phantom wakes** | Run `powercfg`, hunt through Device Manager & hidden registry keys | **Sleep Doctor + Wake Device Toggles**: one-click anti-overheating preset (with automatic backup & restore), inline device wake toggles, and wake-up drain Toast alerts |
+| **Auto 60Hz + CPU Boost on battery** | Glue together `QRes`, Task Scheduler & `PowerSettingsExplorer` | **Universal AC/DC Automation**: flicker-free native Win32 refresh-rate switching (with fullscreen game guard), 7-mode CPU Boost AC/DC controls, and auto power-scheme switching |
+| **Stubborn wake locks & Keep Awake** | Manual `powercfg /requestsoverride` + separate Awake apps | **Power Requests Radar + No-Admin Keep Awake**: one-click ignore/revoke overrides + timed / stop-on-battery / **until-process-exits** Keep Awake |
+| **Live wattage & weak charger alerts** | Task Manager hides wattage; no warning when draining on AC | **Dynamic Tray Icon + Live Wattage Tooltip**: right-click quick switches (60Hz/MaxHz/Keep Awake) + underpowered charger alerts |
 
 ---
 
 ## Features
 
-### 1. Real-Time Power & Battery Telemetry (`Overview`)
-- Direct **Win32 `SetupAPI` + `IOCTL_BATTERY_QUERY_STATUS`** polling every 2 seconds with near-zero CPU overhead and zero console window flashing.
-- Live charge/discharge wattage (**W**), terminal voltage (**V**), remaining / full-charge / design capacity (**mWh**), health percentage, cycle count, estimated time remaining / time to full, and active power scheme.
-- Oscilloscope-style real-time power curve + unified KPI ribbon + right-hand diagnostic inspector.
-
----
-
-### 2. Dual-Mode Sleep & Wake Diagnostics (`Modern Standby S0ix` + `Legacy S3`)
-- Automatically detects system firmware capabilities via `powercfg /a` and adapts seamlessly:
-  - **Modern Standby (`S0ix`)**: parses `powercfg /sleepstudy /xml` for DRIPS low-power residency, drain rates, and SW/HW Top Offenders.
-  - **Traditional Sleep (`S3`)**: parses cross-language `wevtutil` `Power-Troubleshooter` & `Kernel-Power` XML logs, correlates battery drain segments, breaks down **BIOS / Driver resume latency**, and audits **wake-armed devices** (`powercfg /devicequery wake_armed`) & wake timers.
-- Translates cryptic device & driver names (e.g. `USB Composite Device`, `Realtek PCIe GbE`, `MoUsoCoreWorker`) into clear explanations with actionable troubleshooting advice.
-- Supports **importing external `sleepstudy-report.xml`** files for inspection on any machine.
+### 1. Universal AC/DC Power Automation & CPU Turbo Boost (`Automation`)
+- **Auto Refresh-Rate Switching**: Direct Win32 `EnumDisplaySettingsW` / `ChangeDisplaySettingsExW` — **no admin required, zero console flash**. Automatically drops to `60Hz` on battery and restores max Hz (`120Hz` / `144Hz` / `165Hz` / `180Hz` / `240Hz`) on AC, with a built-in **fullscreen app/game guard**.
+- **7-Mode CPU Turbo Boost (`PERFBOOSTMODE`)**: Independently configure AC and DC boost behavior (e.g., `Disabled` or `Efficient Enabled` on battery to cut heat and fan noise), with automatic original-value backup before first edit.
+- **AC/DC Power Scheme Automation & Quick Switcher**: Detects all system power schemes across locales and switches automatically on plug/unplug.
+- **Proactive Alerts & Tray Residency**: Configurable sleep-drain threshold alerts, underpowered charger alerts, non-elevated HKCU autostart, start-minimized, and close-to-tray.
 
 <div align="center">
-  <img src="docs/images/sleep-dark.png" alt="Slumber Sleep & Wake Diagnostics" width="96%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/automation-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/automation-light.png" />
+  <img src="docs/images/automation-dark.png" alt="Slumber AC/DC Automation & Refresh Rate Control" width="96%" />
+</picture>
 </div>
 
 ---
 
-### 3. Multi-Year Battery Health & Degradation Trends (`Battery Health`)
-- Parses `powercfg /batteryreport /xml` into a crisp hardware profile (Battery ID, manufacturer, chemistry, serial number, design vs. full-charge capacity, estimated runtime comparison).
-- Interactive zoomable dual-axis chart tracking **full-charge capacity degradation vs. cycle count** across years of historical records, plus a 7-day charge trajectory highlighting **AC / DC / Suspend** states.
+### 2. Dual-Mode Sleep Diagnostics + Sleep Doctor + Wake Device Toggles (`Sleep & Wake`)
+- **Adaptive S0ix & S3 Engine**: Auto-detects Modern Standby (`S0ix`) vs. Traditional Sleep (`S3`), displaying a high-density session timeline, heatmapped drain rates, DRIPS residency, BIOS/driver resume breakdown, human-readable offender dictionary, and offline `sleepstudy-report.xml` import.
+- **Inline Wake-Armed Device Toggles**: Merges `wake_programmable` and `wake_armed` hardware devices with one-click `devicedisablewake` / `deviceenablewake` switches.
+- **Sleep Doctor Remediation**: Visual AC/DC controls for **Standby Network Connectivity**, **Hibernate After Sleep** (including one-click S4 Hibernate enable), **Wake Timers**, and **Lid Close Action**, plus a **one-click Anti-Overheating Preset** backed by `%APPDATA%\Slumber\policy_backup.json` for lossless one-click restore.
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/sleep-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/sleep-light.png" />
+  <img src="docs/images/sleep-dark.png" alt="Slumber Sleep Diagnostics, Wake Devices & Sleep Doctor" width="96%" />
+</picture>
+</div>
+
+---
+
+### 3. Power Requests Radar + No-Admin Keep Awake (`Power Requests`)
+- **Keep Awake (No Admin Needed)**: Powered by a dedicated Win32 `SetThreadExecutionState` worker thread with **Indefinite / 30m / 1h / 2h / Until Process Exits** modes, optional display-on lock, stop-on-battery protection, and a live footer countdown.
+- **Live Kernel Wake Locks & Overrides**: Polls `DISPLAY`, `SYSTEM`, `AWAYMODE`, and `EXECUTION` locks every 3 seconds with one-click `powercfg /requestsoverride` ignore rules and a dedicated Overrides tab to revoke anytime.
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/requests-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/requests-light.png" />
+  <img src="docs/images/requests-dark.png" alt="Slumber Power Requests Radar & Keep Awake" width="96%" />
+</picture>
+</div>
+
+---
+
+### 4. Real-Time Wattage Telemetry, Dynamic Tray & Multi-Year Battery Health
+- **Native Win32 IOCTL Telemetry**: 2-second silent polling for wattage (**W**), voltage (**V**), capacity (**mWh**), cycle count, and ETA, paired with right-hand quick controls for Hz & Keep Awake.
+- **Dynamic System Tray Icon**: Crisp 32×32 numeric percentage icon with status bar, live wattage hover tooltip (`+63.5W Charging` / `-9.8W Discharging`), and right-click quick menu.
+- **Multi-Year Battery Degradation**: Fast `batteryreport` XML parser with zoomable dual-axis capacity vs. cycle curves and 7-day **AC / DC / Suspend** charge trajectories.
 
 <div align="center">
 <picture>
@@ -97,42 +128,27 @@ Windows laptops hide rich hardware telemetry behind cryptic command-line utiliti
 
 ---
 
-### 4. Power Requests Radar (`Anti-Sleep / Anti-Screen-Off`)
-- Categorizes active kernel power locks across `DISPLAY`, `SYSTEM`, `AWAYMODE`, and `EXECUTION` with live 3-second silent polling and instant filtering.
-- Clearly indicates when administrator privileges are needed and offers a non-blocking one-click **Restart as Administrator (UAC)** button.
-
-<div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/requests-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/images/requests-light.png" />
-  <img src="docs/images/requests-dark.png" alt="Slumber Power Requests Radar" width="96%" />
-</picture>
-</div>
-
----
-
 ## Installation
 
-### Option 1: Download Prebuilt Installer (Recommended)
-1. Go to the [**GitHub Releases**](https://github.com/Aphrodite-deepblue/Slumber/releases/latest) page.
-2. Download `Slumber_0.1.0_x64-setup.exe` (or the `.msi` installer).
-3. Run the installer — requires Windows 10/11 (WebView2 is built into Windows 11).
+1. Go to [**GitHub Releases**](https://github.com/Aphrodite-deepblue/Slumber/releases/latest).
+2. Download **`Slumber_0.2.0_x64-setup.exe`** (2.94 MB NSIS installer), the **`.msi`** installer, or the standalone **`Slumber_0.2.0_x64_portable.exe`**.
+3. Requires Windows 10 / 11 x64 (reuses built-in WebView2 for ultra-low footprint).
 
-> **Note on Windows SmartScreen**: Since v0.1.0 is an unsigned open-source indie release, Windows Defender SmartScreen may show *"Windows protected your PC"*. Click **More info → Run anyway**, or verify and compile from source below.
+> **Note on Windows SmartScreen**: As an unsigned open-source indie release, Windows SmartScreen may show *"Windows protected your PC"*. Click **More info → Run anyway**, or verify and build from source below.
 
 ---
 
 ## Privacy & Security
 
-- **100% Local**: Every query runs strictly on your machine against native Windows APIs and local system logs.
+- **100% Local**: Every query, policy tweak, and automation rule runs locally on your machine.
 - **Zero Telemetry**: No analytics, no crash reporters, no background network calls, no ads.
-- **No Kernel Drivers**: Uses standard documented Windows user-mode APIs (`SetupAPI`, `IOCTL_BATTERY_*`, `powercfg`, `wevtutil`).
+- **No Kernel Drivers & Lossless Rollback**: Strictly uses documented Windows user-mode APIs (`SetupAPI`, `IOCTL_BATTERY_*`, `ChangeDisplaySettingsExW`, `SetThreadExecutionState`, `powercfg`, `wevtutil`), with automatic pre-edit policy backup and one-click restore.
 
 ---
 
-## Architecture & Tech Stack
+## Tech Stack
 
-- **Desktop Shell**: [Tauri 2](https://v2.tauri.app/) (reuses system WebView2, ultra-small footprint, borderless Fluent 2 custom title bar)
+- **Desktop Shell**: [Tauri 2](https://v2.tauri.app/) (borderless Fluent 2 title bar, dynamic system tray, native Windows Toast notifications, dark/light Mica surfaces)
 - **Backend**: **Rust** (`windows` crate, `quick-xml`, `tokio`, `chrono`, `encoding_rs`)
 - **Frontend**: **React 19 + TypeScript + Vite + Tailwind CSS v4 + ECharts + Lucide**
 
@@ -140,13 +156,6 @@ Windows laptops hide rich hardware telemetry behind cryptic command-line utiliti
 
 ## Development
 
-### Prerequisites
-- Windows 10 / 11 (x64)
-- [Node.js](https://nodejs.org/) (v20+ / v24 LTS)
-- [Rust toolchain](https://rustup.rs/) (`stable-x86_64-pc-windows-msvc`)
-- Visual Studio C++ Build Tools (Desktop development with C++)
-
-### Run Locally
 ```powershell
 git clone https://github.com/Aphrodite-deepblue/Slumber.git
 cd Slumber
@@ -157,10 +166,10 @@ npm install
 # Start desktop dev mode (with HMR)
 npm run tauri dev
 
-# Run Rust unit tests
+# Run Rust unit tests (30 tests)
 cargo test --manifest-path src-tauri/Cargo.toml
 
-# Build production installer (.exe / .msi)
+# Build production installers (.exe / .msi)
 npm run tauri build
 ```
 
@@ -169,15 +178,13 @@ npm run tauri build
 ## Roadmap
 
 - [x] **v0.1.0** — Real-time Win32 IOCTL battery telemetry, S0ix/S3 dual-mode sleep & wake diagnostics, Power Requests Radar, multi-year battery degradation charts, borderless dark/light Win11 UI
-- [ ] **v0.2.0** — System tray live wattage indicator, one-click toggle to disable wake-armed devices, overnight abnormal drain toast notifications
-- [ ] **v0.3.0** — Local read-only **MCP (Model Context Protocol)** server so local AI assistants can inspect sleep & battery health reports directly
+- [x] **v0.2.0** — Sleep Doctor (anti-overheating preset + backup/restore), inline wake-armed device toggles, AC/DC auto refresh-rate & power-scheme automation, 7-mode CPU Turbo Boost controls, no-admin Keep Awake (with process tracking), power-request overrides, dynamic wattage tray & abnormal sleep-drain alerts
+- [ ] **v0.3.0** — Win11 background EcoQoS efficiency throttling, Hidden Power Settings Lab (modern open-source PowerSettingsExplorer), per-app performance profiles, local read-only **MCP** server
 
 ---
 
-## Acknowledgements
+## Acknowledgements & License
 
 UI architecture and native Windows 11 craft inspired by [Ray-lea/Argus](https://github.com/Ray-lea/Argus).
-
-## License
 
 Released under the [MIT License](LICENSE).

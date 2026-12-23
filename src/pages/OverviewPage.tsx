@@ -1,20 +1,25 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type * as echarts from "echarts";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Coffee, Loader2, Monitor } from "lucide-react";
 import EChartBox from "../components/EChartBox";
 import {
   getLiveBattery,
   getPowerRequests,
   getSleepDiagnostics,
+  setDisplayRefreshRate,
+  setKeepAwake,
 } from "../services/api";
 import type {
+  DisplayRefreshState,
+  KeepAwakeStatus,
   LiveBatterySnapshot,
+  NavTab,
   PowerRequestsData,
   SleepDiagnosticsData,
   SystemContext,
 } from "../types/slumber";
 
-export type NavTab = "overview" | "sleep" | "requests" | "battery";
+export type { NavTab };
 
 export interface OverviewPageProps {
   isActive: boolean;
@@ -22,6 +27,10 @@ export interface OverviewPageProps {
   systemContext: SystemContext | null;
   onNavigate: (tab: NavTab) => void;
   onRestartAdmin: () => void;
+  displayState?: DisplayRefreshState | null;
+  keepAwakeStatus?: KeepAwakeStatus | null;
+  onRefreshRateChange?: (state: DisplayRefreshState) => void;
+  onKeepAwakeChange?: (status: KeepAwakeStatus) => void;
 }
 
 interface PowerPoint {
@@ -103,6 +112,10 @@ export default function OverviewPage({
   systemContext,
   onNavigate,
   onRestartAdmin,
+  displayState,
+  keepAwakeStatus,
+  onRefreshRateChange,
+  onKeepAwakeChange,
 }: OverviewPageProps) {
   const [battery, setBattery] = useState<LiveBatterySnapshot | null>(null);
   const [batteryError, setBatteryError] = useState<string | null>(null);
@@ -115,6 +128,10 @@ export default function OverviewPage({
     null,
   );
   const [requestsLoading, setRequestsLoading] = useState(true);
+
+  const [quickHzBusy, setQuickHzBusy] = useState(false);
+  const [quickAwakeBusy, setQuickAwakeBusy] = useState(false);
+  const [quickError, setQuickError] = useState<string | null>(null);
 
   // 每 2 秒链式轮询实时电池与功耗（仅可见时运行）
   useEffect(() => {
@@ -387,6 +404,80 @@ export default function OverviewPage({
           ? `约 ${formatMinutes(battery.estimated_minutes)} 充满`
           : "充电中"
         : "外部交流供电";
+
+  const quickRatePair = useMemo(() => {
+    const supported = displayState?.supported_hz ?? [];
+    if (supported.length === 0) return null;
+    const low =
+      supported.find((hz) => hz === 60) ??
+      supported.find((hz) => hz >= 59 && hz <= 61) ??
+      supported[0];
+    const high = supported[supported.length - 1];
+    return { low, high, canToggle: low !== high };
+  }, [displayState?.supported_hz]);
+
+  const handleQuickHzSwitch = useCallback(
+    async (targetHz: number) => {
+      if (quickHzBusy || displayState?.current_hz === targetHz) return;
+      setQuickHzBusy(true);
+      setQuickError(null);
+      try {
+        const next = await setDisplayRefreshRate(targetHz);
+        onRefreshRateChange?.(next);
+      } catch (err) {
+        setQuickError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setQuickHzBusy(false);
+      }
+    },
+    [displayState?.current_hz, onRefreshRateChange, quickHzBusy],
+  );
+
+  const handleQuickKeepAwakeToggle = useCallback(async () => {
+    if (quickAwakeBusy) return;
+    setQuickAwakeBusy(true);
+    setQuickError(null);
+    try {
+      const isCurrentlyActive = Boolean(keepAwakeStatus?.active);
+      const next = await setKeepAwake(
+        isCurrentlyActive
+          ? {
+              mode: "off",
+              duration_mins: null,
+              target_process: null,
+              keep_display_on: false,
+              stop_on_battery: true,
+            }
+          : {
+              mode: "timed",
+              duration_mins: 30,
+              target_process: null,
+              keep_display_on: true,
+              stop_on_battery: true,
+            },
+      );
+      onKeepAwakeChange?.(next);
+    } catch (err) {
+      setQuickError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQuickAwakeBusy(false);
+    }
+  }, [keepAwakeStatus?.active, onKeepAwakeChange, quickAwakeBusy]);
+
+  const keepAwakeBrief = useMemo(() => {
+    if (!keepAwakeStatus?.active) return "未开启";
+    if (
+      keepAwakeStatus.remaining_secs !== null &&
+      keepAwakeStatus.remaining_secs > 0
+    ) {
+      const mins = Math.ceil(keepAwakeStatus.remaining_secs / 60);
+      return `常亮 · 剩 ${mins} 分钟`;
+    }
+    if (keepAwakeStatus.mode === "process" && keepAwakeStatus.target_process) {
+      return `跟踪 ${keepAwakeStatus.target_process}`;
+    }
+    return "无限期常亮";
+  }, [keepAwakeStatus]);
 
   return (
     <div className="flex min-h-full flex-col">
@@ -865,6 +956,114 @@ export default function OverviewPage({
                 </div>
               </div>
             )}
+          </div>
+
+          {/* 区块 3：快捷控制（屏幕刷新率快切 + Keep Awake + 自动省电直达） */}
+          <div
+            className="border-t p-4"
+            style={{ borderColor: "var(--border-hairline)" }}
+          >
+            <div className="flex items-center justify-between">
+              <span className="section-title">快捷控制</span>
+              <button
+                type="button"
+                onClick={() => onNavigate("automation")}
+                className="inline-flex cursor-pointer items-center gap-0.5 text-[12.5px] font-medium transition-opacity hover:opacity-80"
+                style={{ color: "var(--accent)" }}
+              >
+                自动省电
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="mt-3 space-y-2.5 text-[12.5px]">
+              {/* 刷新率快切 */}
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                  <Monitor className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  <span>屏幕刷新率</span>
+                </span>
+
+                {quickRatePair && quickRatePair.canToggle ? (
+                  <div className="slumber-segmented">
+                    {[quickRatePair.low, quickRatePair.high].map((hz) => {
+                      const active = displayState?.current_hz === hz;
+                      return (
+                        <button
+                          key={hz}
+                          type="button"
+                          disabled={quickHzBusy}
+                          data-active={active}
+                          onClick={() => void handleQuickHzSwitch(hz)}
+                          className="slumber-segmented-item tnum !h-[22px] !px-2"
+                        >
+                          {hz}Hz
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <span className="tnum font-medium text-[var(--text-primary)]">
+                    {displayState ? `${displayState.current_hz} Hz` : "--"}
+                  </span>
+                )}
+              </div>
+
+              {/* Keep Awake 快捷开关 */}
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => onNavigate("requests")}
+                  className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  title="前往防息屏雷达配置 Keep Awake 详细模式"
+                >
+                  <Coffee
+                    className="h-3.5 w-3.5 shrink-0"
+                    style={{
+                      color: keepAwakeStatus?.active
+                        ? "var(--sem-amber)"
+                        : "var(--text-muted)",
+                    }}
+                  />
+                  <span className="truncate">{keepAwakeBrief}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={quickAwakeBusy}
+                  onClick={() => void handleQuickKeepAwakeToggle()}
+                  className="slumber-btn !h-[26px] shrink-0 !px-2.5 !text-[12px]"
+                  style={
+                    keepAwakeStatus?.active
+                      ? {
+                          borderColor: "var(--accent-border)",
+                          backgroundColor: "var(--accent-bg)",
+                          color: "var(--accent)",
+                        }
+                      : undefined
+                  }
+                  title={
+                    keepAwakeStatus?.active
+                      ? "立即停止临时常亮"
+                      : "一键开启 30 分钟临时常亮（拔电自动停止）"
+                  }
+                >
+                  {quickAwakeBusy && (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  )}
+                  {keepAwakeStatus?.active ? "关闭常亮" : "常亮 30m"}
+                </button>
+              </div>
+
+              {quickError && (
+                <div
+                  className="text-[12px]"
+                  style={{ color: "var(--sem-rose)" }}
+                >
+                  {quickError}
+                </div>
+              )}
+            </div>
           </div>
         </aside>
       </div>
