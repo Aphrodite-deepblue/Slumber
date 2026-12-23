@@ -1,33 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type * as echarts from "echarts";
-import {
-  Activity,
-  AlertTriangle,
-  Bell,
-  ChevronDown,
-  ChevronRight,
-  Clock,
-  Cpu,
-  FileUp,
-  Info,
-  Moon,
-  RefreshCw,
-  RotateCcw,
-  ShieldAlert,
-  Sparkles,
-  Timer,
-  Usb,
-  Zap,
-} from "lucide-react";
+import { FileUp, RefreshCw, RotateCcw } from "lucide-react";
 import EChartBox from "../components/EChartBox";
 import ElevationBanner from "../components/ElevationBanner";
 import { getSleepDiagnostics, parseSleepstudyXml } from "../services/api";
-import type {
-  SleepDiagnosticsData,
-  SleepOffender,
-  SleepSession,
-  WakeDevice,
-} from "../types/slumber";
+import type { SleepDiagnosticsData, SleepSession } from "../types/slumber";
 
 interface SleepStudyPageProps {
   theme: "dark" | "light";
@@ -36,27 +13,22 @@ interface SleepStudyPageProps {
 }
 
 type ChartMetric = "drain_rate" | "wake_ms" | "drips";
+type InspectorTab = "session" | "offenders" | "devices";
 
 function formatDuration(secs: number): string {
-  if (!Number.isFinite(secs) || secs <= 0) return "0 分钟";
+  if (!Number.isFinite(secs) || secs <= 0) return "0m";
   const totalMinutes = Math.round(secs / 60);
-  if (totalMinutes < 1) return `${Math.round(secs)} 秒`;
-  const days = Math.floor(totalMinutes / 1440);
-  const hours = Math.floor((totalMinutes % 1440) / 60);
+  if (totalMinutes < 1) return `${Math.round(secs)}s`;
+  const hours = Math.floor(totalMinutes / 60);
   const mins = totalMinutes % 60;
-  const parts: string[] = [];
-  if (days > 0) parts.push(`${days} 天`);
-  if (hours > 0) parts.push(`${hours} 小时`);
-  if (mins > 0 || parts.length === 0) parts.push(`${mins} 分钟`);
-  return parts.join(" ");
+  if (hours > 0) return `${hours}h ${mins}m`;
+  return `${mins}m`;
 }
 
 function formatShortTime(raw: string): string {
   if (!raw) return "--";
   const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) {
-    return raw.replace("T", " ").slice(0, 16);
-  }
+  if (Number.isNaN(d.getTime())) return raw.replace("T", " ").slice(5, 16);
   const mm = String(d.getMonth() + 1).padStart(2, "0");
   const dd = String(d.getDate()).padStart(2, "0");
   const hh = String(d.getHours()).padStart(2, "0");
@@ -67,9 +39,7 @@ function formatShortTime(raw: string): string {
 function formatFullTime(raw: string): string {
   if (!raw) return "--";
   const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) {
-    return raw.replace("T", " ").slice(0, 19);
-  }
+  if (Number.isNaN(d.getTime())) return raw.replace("T", " ").slice(0, 19);
   const yyyy = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, "0");
   const dd = String(d.getDate()).padStart(2, "0");
@@ -85,24 +55,6 @@ function formatMs(ms: number | null | undefined): string {
   return `${Math.round(ms)} ms`;
 }
 
-function getDrainRateColor(rate: number | null | undefined, isDark: boolean): string {
-  if (rate === null || rate === undefined) {
-    return isDark ? "text-zinc-400" : "text-zinc-500";
-  }
-  if (rate >= 5) return isDark ? "text-rose-400" : "text-rose-600";
-  if (rate >= 2) return isDark ? "text-amber-400" : "text-amber-600";
-  return isDark ? "text-emerald-400" : "text-emerald-600";
-}
-
-function getDripsColor(drips: number | null | undefined, isDark: boolean): string {
-  if (drips === null || drips === undefined) {
-    return isDark ? "text-zinc-400" : "text-zinc-500";
-  }
-  if (drips >= 85) return isDark ? "text-emerald-400" : "text-emerald-600";
-  if (drips >= 60) return isDark ? "text-amber-400" : "text-amber-600";
-  return isDark ? "text-rose-400" : "text-rose-600";
-}
-
 export default function SleepStudyPage({
   theme,
   isElevated,
@@ -111,75 +63,79 @@ export default function SleepStudyPage({
   const isDark = theme === "dark";
 
   const [data, setData] = useState<SleepDiagnosticsData | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [importedFileName, setImportedFileName] = useState<string | null>(null);
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const [onlyAbnormal, setOnlyAbnormal] = useState<boolean>(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [onlyAbnormal, setOnlyAbnormal] = useState(false);
   const [chartMetric, setChartMetric] = useState<ChartMetric>("drain_rate");
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("session");
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const requestSeqRef = useRef(0);
 
-  const loadDiagnostics = useCallback(async (isManual = false) => {
-    const reqId = ++requestSeqRef.current;
-    try {
-      if (isManual) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
-      }
-      setError(null);
-      const result = await getSleepDiagnostics();
-      if (reqId !== requestSeqRef.current) return;
+  const applyDiagnosticsResult = useCallback(
+    (result: SleepDiagnosticsData, fileName: string | null) => {
       setData(result);
-      setImportedFileName(null);
+      setImportedFileName(fileName);
 
-      // 自动展开第一条异常会话（或第一条会话）
       const firstTarget =
         result.sessions.find((s) => s.is_abnormal) ?? result.sessions[0];
-      if (firstTarget) {
-        setExpandedIds({ [firstTarget.id]: true });
-      } else {
-        setExpandedIds({});
-      }
+      setSelectedId(firstTarget ? firstTarget.id : null);
 
-      // 根据数据可用性选择默认折线指标
-      const hasDrain = result.sessions.some(
-        (s) => s.drain_rate_per_hour !== null && s.drain_rate_per_hour !== undefined
-      );
       const hasDrips = result.sessions.some(
-        (s) => s.drips_percent !== null && s.drips_percent !== undefined
+        (s) => s.drips_percent !== null && s.drips_percent !== undefined,
       );
       const hasWakeMs = result.sessions.some(
-        (s) => s.wake_duration_ms !== null && s.wake_duration_ms !== undefined
+        (s) => s.wake_duration_ms !== null && s.wake_duration_ms !== undefined,
       );
-      if (hasDrain) {
+      const drainCount = result.sessions.filter(
+        (s) =>
+          s.drain_rate_per_hour !== null && s.drain_rate_per_hour !== undefined,
+      ).length;
+      // S0ix 或耗电率覆盖率高时默认看耗电率/DRIPS；传统 S3 模式优先展示连续完整的唤醒耗时曲线
+      if (hasDrips) {
         setChartMetric("drain_rate");
-      } else if (hasDrips) {
-        setChartMetric("drips");
+      } else if (hasWakeMs && drainCount < Math.ceil(result.sessions.length * 0.5)) {
+        setChartMetric("wake_ms");
+      } else if (drainCount > 0) {
+        setChartMetric("drain_rate");
       } else if (hasWakeMs) {
         setChartMetric("wake_ms");
+      } else {
+        setChartMetric("drain_rate");
       }
-    } catch (err) {
-      if (reqId !== requestSeqRef.current) return;
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (reqId === requestSeqRef.current) {
-        setLoading(false);
-        setRefreshing(false);
+    },
+    [],
+  );
+
+  const loadDiagnostics = useCallback(
+    async (isManual = false) => {
+      const reqId = ++requestSeqRef.current;
+      try {
+        if (isManual) setRefreshing(true);
+        else setLoading(true);
+        setError(null);
+        const result = await getSleepDiagnostics();
+        if (reqId !== requestSeqRef.current) return;
+        applyDiagnosticsResult(result, null);
+      } catch (err) {
+        if (reqId !== requestSeqRef.current) return;
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (reqId === requestSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
-    }
-  }, []);
+    },
+    [applyDiagnosticsResult],
+  );
 
   useEffect(() => {
     void loadDiagnostics(false);
   }, [loadDiagnostics, isElevated]);
-
-  const handleImportClick = () => {
-    fileInputRef.current?.click();
-  };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -193,26 +149,11 @@ export default function SleepStudyPage({
       const xmlText = await file.text();
       const parsed = await parseSleepstudyXml(xmlText);
       if (reqId !== requestSeqRef.current) return;
-      setData(parsed);
-      setImportedFileName(file.name);
-
-      const firstTarget =
-        parsed.sessions.find((s) => s.is_abnormal) ?? parsed.sessions[0];
-      setExpandedIds(firstTarget ? { [firstTarget.id]: true } : {});
-
-      const hasDrain = parsed.sessions.some(
-        (s) => s.drain_rate_per_hour !== null && s.drain_rate_per_hour !== undefined
-      );
-      const hasDrips = parsed.sessions.some(
-        (s) => s.drips_percent !== null && s.drips_percent !== undefined
-      );
-      if (hasDrain) setChartMetric("drain_rate");
-      else if (hasDrips) setChartMetric("drips");
-      else setChartMetric("wake_ms");
+      applyDiagnosticsResult(parsed, file.name);
     } catch (err) {
       if (reqId !== requestSeqRef.current) return;
       setError(
-        `导入 XML 失败：${err instanceof Error ? err.message : String(err)}`
+        `导入 XML 失败：${err instanceof Error ? err.message : String(err)}`,
       );
     } finally {
       if (reqId === requestSeqRef.current) {
@@ -221,92 +162,50 @@ export default function SleepStudyPage({
     }
   };
 
-  const toggleExpand = (id: string) => {
-    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
+  const filteredSessions = useMemo(() => {
+    const list = data?.sessions ?? [];
+    return onlyAbnormal ? list.filter((s) => s.is_abnormal) : list;
+  }, [data, onlyAbnormal]);
 
-  // 引擎徽章信息
-  const engineBadge = useMemo(() => {
-    if (importedFileName) {
-      return {
-        label: "导入预览模式 · Modern Standby XML",
-        cls: isDark
-          ? "bg-violet-500/15 text-violet-300 border-violet-500/30"
-          : "bg-violet-50 text-violet-700 border-violet-200",
-        dot: "bg-violet-400",
-      };
-    }
-    const mode = data?.capabilities.active_mode?.toLowerCase() ?? "";
-    const kind = data?.source_kind?.toLowerCase() ?? "";
-    if (mode === "s0ix" || kind.includes("s0ix") || kind.includes("sleepstudy")) {
-      return {
-        label: "Modern Standby S0ix 引擎",
-        cls: isDark
-          ? "bg-indigo-500/15 text-indigo-300 border-indigo-500/30"
-          : "bg-indigo-50 text-indigo-700 border-indigo-200",
-        dot: "bg-indigo-400",
-      };
-    }
-    if (mode === "s3" || kind.includes("s3") || kind.includes("event")) {
-      return {
-        label: "传统待机 S3 引擎",
-        cls: isDark
-          ? "bg-sky-500/15 text-sky-300 border-sky-500/30"
-          : "bg-sky-50 text-sky-700 border-sky-200",
-        dot: "bg-sky-400",
-      };
-    }
-    return {
-      label: "系统睡眠诊断引擎",
-      cls: isDark
-        ? "bg-zinc-800 text-zinc-300 border-zinc-700"
-        : "bg-zinc-100 text-zinc-700 border-zinc-200",
-      dot: "bg-zinc-400",
-    };
-  }, [data, importedFileName, isDark]);
+  const selectedSession: SleepSession | null = useMemo(() => {
+    if (filteredSessions.length === 0) return null;
+    return (
+      filteredSessions.find((s) => s.id === selectedId) ?? filteredSessions[0]
+    );
+  }, [filteredSessions, selectedId]);
 
-  // KPI 汇总统计
   const summaryStats = useMemo(() => {
     const sessions = data?.sessions ?? [];
     const total = sessions.length;
     const abnormalCount = sessions.filter((s) => s.is_abnormal).length;
-
     const avgDurationSecs =
       total > 0
         ? sessions.reduce((acc, s) => acc + s.duration_secs, 0) / total
         : 0;
-
-    const drainSessions = sessions.filter(
-      (s) => s.drain_rate_per_hour !== null && s.drain_rate_per_hour !== undefined
+    const drainList = sessions.filter(
+      (s) => s.drain_rate_per_hour !== null && s.drain_rate_per_hour !== undefined,
     );
     const avgDrainRate =
-      drainSessions.length > 0
-        ? drainSessions.reduce(
-            (acc, s) => acc + (s.drain_rate_per_hour ?? 0),
-            0
-          ) / drainSessions.length
+      drainList.length > 0
+        ? drainList.reduce((acc, s) => acc + (s.drain_rate_per_hour ?? 0), 0) /
+          drainList.length
         : null;
-
-    const wakeSessions = sessions.filter(
-      (s) => s.wake_duration_ms !== null && s.wake_duration_ms !== undefined
+    const wakeList = sessions.filter(
+      (s) => s.wake_duration_ms !== null && s.wake_duration_ms !== undefined,
     );
     const avgWakeMs =
-      wakeSessions.length > 0
-        ? wakeSessions.reduce((acc, s) => acc + (s.wake_duration_ms ?? 0), 0) /
-          wakeSessions.length
+      wakeList.length > 0
+        ? wakeList.reduce((acc, s) => acc + (s.wake_duration_ms ?? 0), 0) /
+          wakeList.length
         : null;
-
-    const dripsSessions = sessions.filter(
-      (s) => s.drips_percent !== null && s.drips_percent !== undefined
+    const dripsList = sessions.filter(
+      (s) => s.drips_percent !== null && s.drips_percent !== undefined,
     );
     const avgDrips =
-      dripsSessions.length > 0
-        ? dripsSessions.reduce((acc, s) => acc + (s.drips_percent ?? 0), 0) /
-          dripsSessions.length
+      dripsList.length > 0
+        ? dripsList.reduce((acc, s) => acc + (s.drips_percent ?? 0), 0) /
+          dripsList.length
         : null;
-
-    const topOffender = data?.top_offenders[0] ?? null;
-
     return {
       total,
       abnormalCount,
@@ -314,21 +213,13 @@ export default function SleepStudyPage({
       avgDrainRate,
       avgWakeMs,
       avgDrips,
-      hasDrain: drainSessions.length > 0,
-      hasWakeMs: wakeSessions.length > 0,
-      hasDrips: dripsSessions.length > 0,
-      topOffender,
+      hasDrain: drainList.length > 0,
+      hasWakeMs: wakeList.length > 0,
+      hasDrips: dripsList.length > 0,
+      topOffender: data?.top_offenders[0] ?? null,
     };
   }, [data]);
 
-  // 过滤后的会话列表
-  const filteredSessions = useMemo(() => {
-    const sessions = data?.sessions ?? [];
-    if (!onlyAbnormal) return sessions;
-    return sessions.filter((s) => s.is_abnormal);
-  }, [data, onlyAbnormal]);
-
-  // 图表数据（取最近 18 条并按时间正序排列）
   const chartSessions = useMemo(() => {
     const sessions = data?.sessions ?? [];
     if (sessions.length === 0) return [];
@@ -342,155 +233,109 @@ export default function SleepStudyPage({
   }, [data]);
 
   const chartOption = useMemo<echarts.EChartsOption>(() => {
-    const labels = chartSessions.map((s) => formatShortTime(s.start_time));
-    const durationsHours = chartSessions.map((s) => ({
-      value: Number((s.duration_secs / 3600).toFixed(2)),
-      itemStyle: {
-        color: s.is_abnormal
-          ? isDark
-            ? "rgba(244, 63, 94, 0.82)"
-            : "rgba(225, 29, 72, 0.82)"
-          : isDark
-            ? "rgba(99, 102, 241, 0.78)"
-            : "rgba(79, 70, 229, 0.78)",
-        borderRadius: [4, 4, 0, 0],
-      },
-    }));
+    const axisColor = isDark ? "#9696a0" : "#62626b";
+    const gridColor = isDark
+      ? "rgba(255, 255, 255, 0.06)"
+      : "rgba(0, 0, 0, 0.065)";
+    const tooltipBg = isDark ? "#1c1c20" : "#ffffff";
+    const tooltipBorder = isDark
+      ? "rgba(255, 255, 255, 0.14)"
+      : "rgba(0, 0, 0, 0.12)";
+    const tooltipText = isDark ? "#f2f2f5" : "#18181b";
+    const uiFont =
+      "'Segoe UI Variable Text', 'Segoe UI', 'Noto Sans SC', 'Microsoft YaHei UI', sans-serif";
 
-    let lineName = "每小时耗电率 (%/h)";
+    let lineName = "耗电速率 (%/h)";
     let lineUnit = "%/h";
-    let lineColor = isDark ? "#fbbf24" : "#d97706";
+    let lineColor = isDark ? "#ebb043" : "#b06d00";
     let lineValues: (number | null)[] = chartSessions.map((s) =>
       s.drain_rate_per_hour !== null && s.drain_rate_per_hour !== undefined
         ? Number(s.drain_rate_per_hour.toFixed(2))
-        : null
+        : null,
     );
 
     if (chartMetric === "wake_ms") {
       lineName = "唤醒耗时 (ms)";
       lineUnit = "ms";
-      lineColor = isDark ? "#38bdf8" : "#0284c7";
+      lineColor = isDark ? "#4cc2ff" : "#0067c0";
       lineValues = chartSessions.map((s) =>
         s.wake_duration_ms !== null && s.wake_duration_ms !== undefined
           ? Math.round(s.wake_duration_ms)
-          : null
+          : null,
       );
     } else if (chartMetric === "drips") {
-      lineName = "DRIPS 深度睡眠 (%)";
+      lineName = "DRIPS (%)";
       lineUnit = "%";
-      lineColor = isDark ? "#34d399" : "#059669";
+      lineColor = isDark ? "#3fd293" : "#0d855b";
       lineValues = chartSessions.map((s) =>
         s.drips_percent !== null && s.drips_percent !== undefined
           ? Number(s.drips_percent.toFixed(1))
-          : null
+          : null,
       );
     }
 
-    const axisLabelColor = isDark ? "#a1a1aa" : "#52525b";
-    const splitLineColor = isDark
-      ? "rgba(63, 63, 70, 0.45)"
-      : "rgba(228, 228, 231, 0.9)";
-    const tooltipBg = isDark ? "#18181b" : "#ffffff";
-    const tooltipBorder = isDark ? "#27272a" : "#e4e4e7";
-    const tooltipText = isDark ? "#f4f4f5" : "#18181b";
-
     return {
-      backgroundColor: "transparent",
+      animationDuration: 220,
+      grid: { top: 26, left: 46, right: 48, bottom: 24 },
       tooltip: {
         trigger: "axis",
-        axisPointer: { type: "shadow" },
         backgroundColor: tooltipBg,
         borderColor: tooltipBorder,
         borderWidth: 1,
-        textStyle: { color: tooltipText, fontSize: 12 },
+        textStyle: { color: tooltipText, fontSize: 12.5, fontFamily: uiFont },
         formatter: (params: unknown) => {
           const list = Array.isArray(params) ? params : [params];
           const idx = (list[0] as { dataIndex?: number })?.dataIndex ?? 0;
-          const session = chartSessions[idx];
-          if (!session) return "";
-          const abnormalTag = session.is_abnormal
-            ? `<span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:4px;background:rgba(244,63,94,0.18);color:#fb7185;font-size:11px;">异常</span>`
-            : "";
-          const lines = [
-            `<div style="font-weight:600;margin-bottom:4px;">${formatFullTime(session.start_time)}${abnormalTag}</div>`,
-            `<div style="color:${axisLabelColor};margin-bottom:6px;font-size:11px;">唤醒源：${session.wake_source_friendly || session.wake_source || "未知"}</div>`,
-            `<div style="display:flex;justify-content:space-between;gap:16px;"><span>睡眠时长</span><span style="font-family:monospace;font-weight:600;">${formatDuration(session.duration_secs)}</span></div>`,
-          ];
-          if (
-            session.drain_rate_per_hour !== null &&
-            session.drain_rate_per_hour !== undefined
-          ) {
-            lines.push(
-              `<div style="display:flex;justify-content:space-between;gap:16px;"><span>耗电速率</span><span style="font-family:monospace;font-weight:600;color:#fbbf24;">${session.drain_rate_per_hour.toFixed(2)} %/h</span></div>`
-            );
-          }
-          if (
-            session.drips_percent !== null &&
-            session.drips_percent !== undefined
-          ) {
-            lines.push(
-              `<div style="display:flex;justify-content:space-between;gap:16px;"><span>DRIPS 占比</span><span style="font-family:monospace;font-weight:600;color:#34d399;">${session.drips_percent.toFixed(1)}%</span></div>`
-            );
-          }
-          if (
-            session.wake_duration_ms !== null &&
-            session.wake_duration_ms !== undefined
-          ) {
-            lines.push(
-              `<div style="display:flex;justify-content:space-between;gap:16px;"><span>唤醒耗时</span><span style="font-family:monospace;font-weight:600;color:#38bdf8;">${formatMs(session.wake_duration_ms)}</span></div>`
-            );
-          }
-          return lines.join("");
+          const s = chartSessions[idx];
+          if (!s) return "";
+          return `
+            <div style="font-family:${uiFont};font-variant-numeric:tabular-nums;font-size:12.5px;line-height:1.6;">
+              <div style="color:${axisColor};font-size:12px;margin-bottom:2px;">${formatFullTime(s.start_time)}</div>
+              <div>时长 <b>${formatDuration(s.duration_secs)}</b> · ${s.wake_source_friendly || s.wake_source}</div>
+              ${s.drain_rate_per_hour !== null ? `<div>耗电 <b>${s.drain_rate_per_hour.toFixed(2)} %/h</b></div>` : ""}
+              ${s.wake_duration_ms !== null ? `<div>唤醒耗时 <b>${formatMs(s.wake_duration_ms)}</b></div>` : ""}
+              ${s.drips_percent !== null ? `<div>DRIPS <b>${s.drips_percent.toFixed(1)}%</b></div>` : ""}
+            </div>
+          `;
         },
-      },
-      legend: {
-        top: 0,
-        right: 0,
-        itemWidth: 10,
-        itemHeight: 10,
-        textStyle: { color: axisLabelColor, fontSize: 12 },
-      },
-      grid: {
-        top: 38,
-        left: 12,
-        right: 12,
-        bottom: 10,
-        containLabel: true,
       },
       xAxis: {
         type: "category",
-        data: labels,
-        axisLine: { lineStyle: { color: splitLineColor } },
+        data: chartSessions.map((s) => formatShortTime(s.start_time)),
+        axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: {
-          color: axisLabelColor,
-          fontSize: 11,
-          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: axisColor,
+          fontSize: 11.5,
+          fontFamily: uiFont,
+          hideOverlap: true,
         },
       },
       yAxis: [
         {
           type: "value",
-          name: "时长 (h)",
-          nameTextStyle: { color: axisLabelColor, fontSize: 11, padding: [0, 0, 0, 12] },
-          splitLine: { lineStyle: { color: splitLineColor, type: "dashed" } },
+          name: "小时",
+          splitNumber: 3,
+          nameTextStyle: { color: axisColor, fontSize: 11.5, fontFamily: uiFont },
+          splitLine: { lineStyle: { color: gridColor } },
           axisLabel: {
-            color: axisLabelColor,
-            fontSize: 11,
-            fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+            color: axisColor,
+            fontSize: 11.5,
+            fontFamily: uiFont,
           },
         },
         {
           type: "value",
           name: lineUnit,
+          splitNumber: 3,
           min: chartMetric === "drips" ? 0 : undefined,
           max: chartMetric === "drips" ? 100 : undefined,
-          nameTextStyle: { color: axisLabelColor, fontSize: 11 },
+          nameTextStyle: { color: axisColor, fontSize: 11.5, fontFamily: uiFont },
           splitLine: { show: false },
           axisLabel: {
-            color: axisLabelColor,
-            fontSize: 11,
-            fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+            color: axisColor,
+            fontSize: 11.5,
+            fontFamily: uiFont,
           },
         },
       ],
@@ -498,18 +343,30 @@ export default function SleepStudyPage({
         {
           name: "睡眠时长 (h)",
           type: "bar",
-          barMaxWidth: 26,
-          data: durationsHours,
+          barMaxWidth: 20,
+          data: chartSessions.map((s) => ({
+            value: Number((s.duration_secs / 3600).toFixed(2)),
+            itemStyle: {
+              color: s.is_abnormal
+                ? isDark
+                  ? "rgba(232, 106, 138, 0.72)"
+                  : "rgba(201, 59, 91, 0.72)"
+                : isDark
+                  ? "rgba(76, 194, 255, 0.36)"
+                  : "rgba(0, 103, 192, 0.32)",
+              borderRadius: [2, 2, 0, 0],
+            },
+          })),
         },
         {
           name: lineName,
           type: "line",
           yAxisIndex: 1,
-          smooth: 0.3,
-          connectNulls: true,
+          smooth: false,
+          connectNulls: false,
           symbol: "circle",
-          symbolSize: 6,
-          lineStyle: { width: 2.2, color: lineColor },
+          symbolSize: 5,
+          lineStyle: { width: 1.6, color: lineColor },
           itemStyle: { color: lineColor },
           data: lineValues,
         },
@@ -517,30 +374,16 @@ export default function SleepStudyPage({
     };
   }, [chartSessions, chartMetric, isDark]);
 
-  // 语义化样式 Token
-  const ui = {
-    card: isDark
-      ? "bg-zinc-900/75 border border-zinc-800/80"
-      : "bg-white border border-zinc-200/90 shadow-xs",
-    subCard: isDark
-      ? "bg-zinc-950/60 border border-zinc-800/70"
-      : "bg-zinc-50/90 border border-zinc-200/80",
-    title: isDark ? "text-zinc-100" : "text-zinc-900",
-    text: isDark ? "text-zinc-300" : "text-zinc-700",
-    muted: isDark ? "text-zinc-400" : "text-zinc-500",
-    faint: isDark ? "text-zinc-500" : "text-zinc-400",
-    divider: isDark ? "border-zinc-800/80" : "border-zinc-200/80",
-    btnSecondary: isDark
-      ? "bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-700/80"
-      : "bg-white hover:bg-zinc-50 text-zinc-700 border border-zinc-300/90",
-    btnPrimary: isDark
-      ? "bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/40"
-      : "bg-indigo-600 hover:bg-indigo-700 text-white border border-indigo-600",
-  };
+  const engineLabel = importedFileName
+    ? `XML 预览 · ${importedFileName}`
+    : data?.capabilities.active_mode === "s0ix"
+      ? "Modern Standby (S0ix)"
+      : data?.capabilities.active_mode === "s3"
+        ? "传统待机 (S3)"
+        : "睡眠诊断";
 
   return (
-    <div className="space-y-5 pb-6">
-      {/* 隐藏 XML 文件选择器 */}
+    <div className="flex h-full min-h-0 flex-col">
       <input
         ref={fileInputRef}
         type="file"
@@ -549,1261 +392,643 @@ export default function SleepStudyPage({
         className="hidden"
       />
 
-      {/* 顶部模式与操作栏（与顶栏标题保持清爽不重复） */}
-      <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl p-4 ${ui.card}`}>
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2.5">
+      {/* 顶部紧凑 38px 命令工具条 */}
+      <div
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3.5 py-1.5"
+        style={{ borderColor: "var(--border-hairline)" }}
+      >
+        <div className="flex items-center gap-3 text-[13px]">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${engineBadge.cls}`}
-            >
-              <span className={`h-1.5 w-1.5 rounded-full ${engineBadge.dot}`} />
-              {engineBadge.label}
+              className="h-1.5 w-1.5 rounded-full"
+              style={{
+                backgroundColor: importedFileName
+                  ? "var(--sem-violet)"
+                  : "var(--accent)",
+              }}
+            />
+            {engineLabel}
+          </span>
+          {data && !importedFileName && (
+            <span className="hidden text-[12px] text-[var(--text-muted)] md:inline">
+              {[
+                data.capabilities.supports_s0ix ? "S0ix" : null,
+                data.capabilities.supports_s3 ? "S3" : null,
+                data.capabilities.supports_hibernate ? "S4 休眠" : null,
+              ]
+                .filter(Boolean)
+                .join(" / ") || "基础日志"}
             </span>
-          </div>
-          <div className={`flex flex-wrap items-center gap-3 text-xs ${ui.muted}`}>
-            {importedFileName ? (
-              <span className="font-mono">
-                当前预览文件：{importedFileName}
-              </span>
-            ) : data ? (
-              <>
-                <span>
-                  固件支持：
-                  <span className={`font-mono ${ui.text}`}>
-                    {[
-                      data.capabilities.supports_s0ix ? "S0ix 现代待机" : null,
-                      data.capabilities.supports_s3 ? "S3 传统待机" : null,
-                      data.capabilities.supports_hibernate ? "S4 休眠" : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ") || "未检测到标准睡眠状态"}
-                  </span>
-                </span>
-                <span className={ui.faint}>|</span>
-                <span>
-                  数据源：<span className="font-mono">{data.source_kind}</span>
-                </span>
-              </>
-            ) : (
-              <span>正在分析系统睡眠会话与唤醒日志...</span>
-            )}
-          </div>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* 图表折线指标分段器 */}
+          <div className="slumber-segmented">
+            <button
+              type="button"
+              data-active={chartMetric === "drain_rate"}
+              onClick={() => setChartMetric("drain_rate")}
+              className="slumber-segmented-item"
+            >
+              耗电率
+            </button>
+            <button
+              type="button"
+              data-active={chartMetric === "wake_ms"}
+              onClick={() => setChartMetric("wake_ms")}
+              className="slumber-segmented-item"
+            >
+              唤醒耗时
+            </button>
+            {summaryStats.hasDrips && (
+              <button
+                type="button"
+                data-active={chartMetric === "drips"}
+                onClick={() => setChartMetric("drips")}
+                className="slumber-segmented-item"
+              >
+                DRIPS
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setOnlyAbnormal((v) => !v)}
+            className="slumber-btn"
+            style={
+              onlyAbnormal
+                ? {
+                    borderColor: "var(--accent-border)",
+                    backgroundColor: "var(--accent-bg)",
+                    color: "var(--accent)",
+                  }
+                : undefined
+            }
+          >
+            仅异常 ({summaryStats.abnormalCount})
+          </button>
+
           {importedFileName && (
             <button
               type="button"
               onClick={() => void loadDiagnostics(true)}
               disabled={refreshing}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${ui.btnSecondary}`}
+              className="slumber-btn"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
-              返回本机诊断
+              <RotateCcw className="h-3 w-3" />
+              返回本机
             </button>
           )}
+
           <button
             type="button"
-            onClick={handleImportClick}
+            onClick={() => fileInputRef.current?.click()}
             disabled={refreshing}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${ui.btnSecondary}`}
+            className="slumber-btn"
           >
-            <FileUp className="h-3.5 w-3.5" />
-            导入 SleepStudy XML
+            <FileUp className="h-3 w-3" />
+            导入 XML
           </button>
+
           <button
             type="button"
             onClick={() => void loadDiagnostics(true)}
             disabled={refreshing || loading}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${ui.btnPrimary}`}
+            className="slumber-btn"
           >
             <RefreshCw
-              className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
+              className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`}
             />
-            {refreshing ? "分析中..." : "刷新分析"}
+            刷新
           </button>
         </div>
       </div>
 
-      {/* 权限降级横幅（S0ix 需要管理员权限） */}
-      {!importedFileName &&
-        data?.requires_elevation_for_s0ix &&
-        !isElevated && (
-          <ElevationBanner
-            title="当前设备支持 Modern Standby (S0ix)，需管理员权限获取完整睡眠报告"
-            description="普通权限下仅能读取基础系统事件日志，无法调用 powercfg /sleepstudy 获取 DRIPS 深度睡眠占比与硬件子系统耗电元凶。点击右侧按钮以管理员身份重启 Slumber 即可解锁完整分析。"
-            onRestart={onRestartAdmin}
-          />
-        )}
-
-      {/* 错误提示 */}
-      {error && (
+      {/* S0ix 提权 InfoBar / 错误条 */}
+      {((!importedFileName && data?.requires_elevation_for_s0ix && !isElevated) ||
+        error) && (
         <div
-          className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-sm ${
-            isDark
-              ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
-              : "bg-rose-50 border-rose-200 text-rose-700"
-          }`}
+          className="shrink-0 space-y-2 border-b px-3.5 py-2"
+          style={{ borderColor: "var(--border-hairline)" }}
         >
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <div className="flex-1">
-            <p className="font-medium">睡眠诊断数据采集遇到问题</p>
-            <p className="mt-0.5 text-xs opacity-90">{error}</p>
-          </div>
-        </div>
-      )}
-
-      {/* 后端补充提示 */}
-      {data?.summary_notice && (
-        <div
-          className={`flex items-start gap-2.5 rounded-xl border px-4 py-2.5 text-xs ${
-            isDark
-              ? "bg-indigo-500/10 border-indigo-500/25 text-indigo-200"
-              : "bg-indigo-50/80 border-indigo-200/80 text-indigo-800"
-          }`}
-        >
-          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span>{data.summary_notice}</span>
-        </div>
-      )}
-
-      {/* 初次加载骨架屏 */}
-      {loading && !data ? (
-        <div className="space-y-5 animate-pulse">
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-            {[0, 1, 2, 3].map((idx) => (
-              <div
-                key={idx}
-                className={`h-24 rounded-xl ${isDark ? "bg-zinc-900/70" : "bg-zinc-200/70"}`}
+          {!importedFileName &&
+            data?.requires_elevation_for_s0ix &&
+            !isElevated && (
+              <ElevationBanner
+                title="检测到 Modern Standby (S0ix)"
+                description="管理员权限可读取完整 powercfg /sleepstudy 报告与 DRIPS 占比，当前展示基础事件日志。"
+                onRestart={onRestartAdmin}
               />
-            ))}
-          </div>
-          <div
-            className={`h-72 rounded-xl ${isDark ? "bg-zinc-900/70" : "bg-zinc-200/70"}`}
-          />
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            <div
-              className={`h-80 rounded-xl lg:col-span-8 ${isDark ? "bg-zinc-900/70" : "bg-zinc-200/70"}`}
-            />
-            <div
-              className={`h-80 rounded-xl lg:col-span-4 ${isDark ? "bg-zinc-900/70" : "bg-zinc-200/70"}`}
-            />
-          </div>
-        </div>
-      ) : (
-        <>
-          {/* KPI 统计卡片 */}
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-            {/* 会话数与异常数 */}
-            <div className={`rounded-xl p-4 ${ui.card}`}>
-              <div className="flex items-center justify-between">
-                <span className={`text-xs font-medium ${ui.muted}`}>
-                  近期睡眠会话
-                </span>
-                <Moon
-                  className={`h-4 w-4 ${isDark ? "text-indigo-400" : "text-indigo-600"}`}
-                />
-              </div>
-              <div className="mt-2 flex items-baseline gap-2">
-                <span
-                  className={`font-mono text-2xl font-semibold tabular-nums ${ui.title}`}
-                >
-                  {summaryStats.total}
-                </span>
-                <span className={`text-xs ${ui.muted}`}>次记录</span>
-              </div>
-              <div className="mt-1.5 text-xs">
-                {summaryStats.abnormalCount > 0 ? (
-                  <span
-                    className={isDark ? "text-rose-400" : "text-rose-600"}
-                  >
-                    含{" "}
-                    <span className="font-mono font-semibold tabular-nums">
-                      {summaryStats.abnormalCount}
-                    </span>{" "}
-                    次异常耗电/唤醒
-                  </span>
-                ) : (
-                  <span
-                    className={isDark ? "text-emerald-400" : "text-emerald-600"}
-                  >
-                    全部睡眠会话表现正常
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* 平均睡眠时长 */}
-            <div className={`rounded-xl p-4 ${ui.card}`}>
-              <div className="flex items-center justify-between">
-                <span className={`text-xs font-medium ${ui.muted}`}>
-                  平均睡眠时长
-                </span>
-                <Clock
-                  className={`h-4 w-4 ${isDark ? "text-sky-400" : "text-sky-600"}`}
-                />
-              </div>
-              <div className="mt-2 flex items-baseline gap-1.5">
-                <span
-                  className={`font-mono text-2xl font-semibold tabular-nums ${ui.title}`}
-                >
-                  {summaryStats.total > 0
-                    ? (summaryStats.avgDurationSecs / 3600).toFixed(1)
-                    : "--"}
-                </span>
-                <span className={`text-xs ${ui.muted}`}>小时</span>
-              </div>
-              <div className={`mt-1.5 text-xs ${ui.muted}`}>
-                {summaryStats.total > 0
-                  ? `约 ${formatDuration(summaryStats.avgDurationSecs)}`
-                  : "暂无睡眠会话记录"}
-              </div>
-            </div>
-
-            {/* 平均耗电率 / DRIPS / 唤醒耗时 */}
-            <div className={`rounded-xl p-4 ${ui.card}`}>
-              <div className="flex items-center justify-between">
-                <span className={`text-xs font-medium ${ui.muted}`}>
-                  {summaryStats.avgDrainRate !== null
-                    ? "平均待机耗电率"
-                    : summaryStats.avgDrips !== null
-                      ? "平均 DRIPS 深度睡眠"
-                      : "平均唤醒耗时"}
-                </span>
-                <Zap
-                  className={`h-4 w-4 ${isDark ? "text-amber-400" : "text-amber-600"}`}
-                />
-              </div>
-              <div className="mt-2 flex items-baseline gap-1.5">
-                {summaryStats.avgDrainRate !== null ? (
-                  <>
-                    <span
-                      className={`font-mono text-2xl font-semibold tabular-nums ${getDrainRateColor(
-                        summaryStats.avgDrainRate,
-                        isDark
-                      )}`}
-                    >
-                      {summaryStats.avgDrainRate.toFixed(2)}
-                    </span>
-                    <span className={`text-xs ${ui.muted}`}>%/h</span>
-                  </>
-                ) : summaryStats.avgDrips !== null ? (
-                  <>
-                    <span
-                      className={`font-mono text-2xl font-semibold tabular-nums ${getDripsColor(
-                        summaryStats.avgDrips,
-                        isDark
-                      )}`}
-                    >
-                      {summaryStats.avgDrips.toFixed(1)}
-                    </span>
-                    <span className={`text-xs ${ui.muted}`}>%</span>
-                  </>
-                ) : (
-                  <span
-                    className={`font-mono text-2xl font-semibold tabular-nums ${ui.title}`}
-                  >
-                    {formatMs(summaryStats.avgWakeMs)}
-                  </span>
-                )}
-              </div>
-              <div className={`mt-1.5 text-xs ${ui.muted}`}>
-                {summaryStats.avgDrips !== null && summaryStats.avgDrainRate !== null
-                  ? `平均 DRIPS 占比 ${summaryStats.avgDrips.toFixed(1)}%`
-                  : summaryStats.avgWakeMs !== null &&
-                      summaryStats.avgDrainRate !== null
-                    ? `平均唤醒耗时 ${formatMs(summaryStats.avgWakeMs)}`
-                    : "理想待机耗电应 < 1.5 %/h"}
-              </div>
-            </div>
-
-            {/* 头号唤醒源 */}
-            <div className={`rounded-xl p-4 ${ui.card}`}>
-              <div className="flex items-center justify-between">
-                <span className={`text-xs font-medium ${ui.muted}`}>
-                  高频唤醒 / 耗电元凶
-                </span>
-                <ShieldAlert
-                  className={`h-4 w-4 ${isDark ? "text-rose-400" : "text-rose-600"}`}
-                />
-              </div>
-              <div
-                className={`mt-2 truncate text-base font-semibold ${ui.title}`}
-                title={
-                  summaryStats.topOffender?.friendly_name ||
-                  summaryStats.topOffender?.name ||
-                  "暂无异常元凶"
-                }
-              >
-                {summaryStats.topOffender?.friendly_name ||
-                  summaryStats.topOffender?.name ||
-                  "暂无明显元凶"}
-              </div>
-              <div className={`mt-1.5 text-xs ${ui.muted}`}>
-                {summaryStats.topOffender ? (
-                  <>
-                    命中{" "}
-                    <span className="font-mono font-semibold tabular-nums">
-                      {summaryStats.topOffender.hit_count}
-                    </span>{" "}
-                    次
-                    {summaryStats.topOffender.active_percent !== null &&
-                    summaryStats.topOffender.active_percent !== undefined
-                      ? ` · 活跃 ${summaryStats.topOffender.active_percent.toFixed(1)}%`
-                      : ` · ${summaryStats.topOffender.category}`}
-                  </>
-                ) : (
-                  `共 ${data?.wake_armed_devices.length ?? 0} 个可唤醒外设`
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* 睡眠会话可视化柱折图 */}
-          <div className={`rounded-xl p-4 ${ui.card}`}>
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className={`text-sm font-semibold ${ui.title}`}>
-                  近期睡眠会话持续时长与能耗 / 唤醒表现
-                </h2>
-                <p className={`mt-0.5 text-xs ${ui.muted}`}>
-                  柱状图表示单次睡眠时长（玫红色为异常会话），折线展示对应指标趋势
-                </p>
-              </div>
-              <div
-                className={`inline-flex rounded-lg p-0.5 text-xs ${
-                  isDark
-                    ? "bg-zinc-950 border border-zinc-800"
-                    : "bg-zinc-100 border border-zinc-200"
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => setChartMetric("drain_rate")}
-                  className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                    chartMetric === "drain_rate"
-                      ? isDark
-                        ? "bg-zinc-800 text-zinc-100"
-                        : "bg-white text-zinc-900 shadow-xs"
-                      : ui.muted
-                  }`}
-                >
-                  耗电率 %/h
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setChartMetric("wake_ms")}
-                  className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                    chartMetric === "wake_ms"
-                      ? isDark
-                        ? "bg-zinc-800 text-zinc-100"
-                        : "bg-white text-zinc-900 shadow-xs"
-                      : ui.muted
-                  }`}
-                >
-                  唤醒耗时 ms
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setChartMetric("drips")}
-                  className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                    chartMetric === "drips"
-                      ? isDark
-                        ? "bg-zinc-800 text-zinc-100"
-                        : "bg-white text-zinc-900 shadow-xs"
-                      : ui.muted
-                  }`}
-                >
-                  DRIPS %
-                </button>
-              </div>
-            </div>
-
-            {chartSessions.length > 0 ? (
-              <EChartBox option={chartOption} height={260} theme={theme} />
-            ) : (
-              <div
-                className={`flex h-52 flex-col items-center justify-center rounded-lg border border-dashed text-center ${ui.divider} ${ui.muted}`}
-              >
-                <Activity className="mb-2 h-7 w-7 opacity-40" />
-                <p className="text-sm font-medium">暂无可绘制的睡眠会话数据</p>
-                <p className="mt-1 text-xs opacity-80">
-                  设备近期可能未进入睡眠，或可点击右上角导入外部 sleepstudy-report.xml 预览
-                </p>
-              </div>
             )}
-          </div>
-
-          {/* 下半区：左 8 列时间轴 + 右 4 列元凶与外设 */}
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            {/* 左侧：交互式睡眠会话时间轴 */}
-            <div className={`rounded-xl p-4 lg:col-span-8 ${ui.card}`}>
-              <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <h2 className={`text-sm font-semibold ${ui.title}`}>
-                    睡眠会话时间轴
-                  </h2>
-                  <span
-                    className={`rounded-full px-2 py-0.5 font-mono text-[11px] tabular-nums ${
-                      isDark
-                        ? "bg-zinc-800 text-zinc-300"
-                        : "bg-zinc-100 text-zinc-600"
-                    }`}
-                  >
-                    {filteredSessions.length} / {summaryStats.total}
-                  </span>
-                </div>
-
-                <div
-                  className={`inline-flex rounded-lg p-0.5 text-xs ${
-                    isDark
-                      ? "bg-zinc-950 border border-zinc-800"
-                      : "bg-zinc-100 border border-zinc-200"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setOnlyAbnormal(false)}
-                    className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                      !onlyAbnormal
-                        ? isDark
-                          ? "bg-zinc-800 text-zinc-100"
-                          : "bg-white text-zinc-900 shadow-xs"
-                        : ui.muted
-                    }`}
-                  >
-                    全部会话
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setOnlyAbnormal(true)}
-                    className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                      onlyAbnormal
-                        ? isDark
-                          ? "bg-rose-500/20 text-rose-300"
-                          : "bg-white text-rose-600 shadow-xs"
-                        : ui.muted
-                    }`}
-                  >
-                    仅看异常 ({summaryStats.abnormalCount})
-                  </button>
-                </div>
-              </div>
-
-              {filteredSessions.length === 0 ? (
-                <div
-                  className={`flex flex-col items-center justify-center rounded-lg border border-dashed py-14 text-center ${ui.divider} ${ui.muted}`}
-                >
-                  <Sparkles className="mb-2 h-7 w-7 opacity-40" />
-                  <p className="text-sm font-medium">
-                    {onlyAbnormal
-                      ? "没有检测到异常睡眠会话"
-                      : "未找到近期睡眠记录"}
-                  </p>
-                  <p className="mt-1 text-xs opacity-80">
-                    {onlyAbnormal
-                      ? "您的设备睡眠表现良好，可切回「全部会话」查看完整历史。"
-                      : "待机并唤醒一次后点击「刷新分析」，或导入外部 SleepStudy XML 进行分析。"}
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {filteredSessions.map((session) => (
-                    <SessionTimelineItem
-                      key={session.id}
-                      session={session}
-                      expanded={Boolean(expandedIds[session.id])}
-                      onToggle={() => toggleExpand(session.id)}
-                      isDark={isDark}
-                    />
-                  ))}
-                </div>
-              )}
+          {error && (
+            <div
+              className="text-[12px]"
+              style={{ color: "var(--sem-rose)" }}
+            >
+              采集异常：{error}
             </div>
-
-            {/* 右侧：元凶排行 + 可唤醒外设 + 唤醒定时器 */}
-            <div className="space-y-5 lg:col-span-4">
-              {/* Top Offenders */}
-              <div className={`rounded-xl p-4 ${ui.card}`}>
-                <div className="mb-3 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <ShieldAlert
-                      className={`h-4 w-4 ${isDark ? "text-rose-400" : "text-rose-600"}`}
-                    />
-                    <h2 className={`text-sm font-semibold ${ui.title}`}>
-                      唤醒与耗电元凶排行
-                    </h2>
-                  </div>
-                  <span className={`font-mono text-xs tabular-nums ${ui.muted}`}>
-                    Top {data?.top_offenders.length ?? 0}
-                  </span>
-                </div>
-
-                {data && data.top_offenders.length > 0 ? (
-                  <div className="space-y-2.5">
-                    {data.top_offenders.map((item, idx) => (
-                      <OffenderCard
-                        key={`${item.name}-${idx}`}
-                        offender={item}
-                        rank={idx + 1}
-                        isDark={isDark}
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  <div
-                    className={`rounded-lg border border-dashed px-3 py-6 text-center text-xs ${ui.divider} ${ui.muted}`}
-                  >
-                    暂无高频异常唤醒或高耗电元凶记录
-                  </div>
-                )}
-              </div>
-
-              {/* 具备唤醒权限的外设 (wake_armed) */}
-              <div className={`rounded-xl p-4 ${ui.card}`}>
-                <div className="mb-3 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Usb
-                      className={`h-4 w-4 ${isDark ? "text-sky-400" : "text-sky-600"}`}
-                    />
-                    <h2 className={`text-sm font-semibold ${ui.title}`}>
-                      具备唤醒权限的外设
-                    </h2>
-                  </div>
-                  <span
-                    className={`rounded-full px-2 py-0.5 font-mono text-[11px] tabular-nums ${
-                      isDark
-                        ? "bg-zinc-800 text-zinc-300"
-                        : "bg-zinc-100 text-zinc-600"
-                    }`}
-                  >
-                    wake_armed · {data?.wake_armed_devices.length ?? 0}
-                  </span>
-                </div>
-
-                {data && data.wake_armed_devices.length > 0 ? (
-                  <div className="space-y-2">
-                    {data.wake_armed_devices.map((dev, idx) => (
-                      <WakeDeviceCard
-                        key={`${dev.name}-${idx}`}
-                        device={dev}
-                        isDark={isDark}
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  <div
-                    className={`rounded-lg border border-dashed px-3 py-5 text-center text-xs ${ui.divider} ${ui.muted}`}
-                  >
-                    当前没有配置可唤醒系统的外设
-                  </div>
-                )}
-              </div>
-
-              {/* 活跃唤醒定时器 */}
-              <div className={`rounded-xl p-4 ${ui.card}`}>
-                <div className="mb-3 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Timer
-                      className={`h-4 w-4 ${isDark ? "text-amber-400" : "text-amber-600"}`}
-                    />
-                    <h2 className={`text-sm font-semibold ${ui.title}`}>
-                      系统唤醒定时器
-                    </h2>
-                  </div>
-                  <span className={`font-mono text-xs tabular-nums ${ui.muted}`}>
-                    {data?.wake_timers.length ?? 0}
-                  </span>
-                </div>
-
-                {data && data.wake_timers.length > 0 ? (
-                  <ul className="space-y-2">
-                    {data.wake_timers.map((timer, idx) => (
-                      <li
-                        key={idx}
-                        className={`flex items-start gap-2 rounded-lg p-2.5 text-xs ${
-                          isDark
-                            ? "bg-amber-500/10 border border-amber-500/20 text-amber-200"
-                            : "bg-amber-50 border border-amber-200/80 text-amber-900"
-                        }`}
-                      >
-                        <Bell className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                        <span className="break-all leading-relaxed font-mono">
-                          {timer}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <div
-                    className={`flex items-center gap-2 rounded-lg px-3 py-3 text-xs ${
-                      isDark
-                        ? "bg-emerald-500/10 border border-emerald-500/20 text-emerald-300"
-                        : "bg-emerald-50 border border-emerald-200 text-emerald-700"
-                    }`}
-                  >
-                    <Sparkles className="h-3.5 w-3.5 shrink-0" />
-                    <span>当前无活跃的系统定时唤醒任务</span>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </>
+          )}
+        </div>
       )}
-    </div>
-  );
-}
 
-/* ---------------- 子组件：单次睡眠会话时间轴项 ---------------- */
-
-function SessionTimelineItem({
-  session,
-  expanded,
-  onToggle,
-  isDark,
-}: {
-  session: SleepSession;
-  expanded: boolean;
-  onToggle: () => void;
-  isDark: boolean;
-}) {
-  const hasBiosOrDriver =
-    (session.bios_init_ms !== null && session.bios_init_ms !== undefined) ||
-    (session.driver_init_ms !== null && session.driver_init_ms !== undefined) ||
-    (session.wake_duration_ms !== null &&
-      session.wake_duration_ms !== undefined);
-
-  const biosMs = session.bios_init_ms ?? 0;
-  const driverMs = session.driver_init_ms ?? 0;
-  const totalWakeMs = Math.max(
-    session.wake_duration_ms ?? biosMs + driverMs,
-    biosMs + driverMs,
-    1
-  );
-  const biosPct = Math.min(100, (biosMs / totalWakeMs) * 100);
-  const driverPct = Math.min(100 - biosPct, (driverMs / totalWakeMs) * 100);
-
-  return (
-    <div
-      className={`overflow-hidden rounded-xl border transition-colors ${
-        session.is_abnormal
-          ? isDark
-            ? "border-rose-500/35 bg-rose-500/[0.04]"
-            : "border-rose-200 bg-rose-50/40"
-          : isDark
-            ? "border-zinc-800/80 bg-zinc-950/50 hover:border-zinc-700/80"
-            : "border-zinc-200/80 bg-zinc-50/50 hover:border-zinc-300"
-      }`}
-    >
-      {/* 折叠头部 */}
-      <button
-        type="button"
-        onClick={onToggle}
-        className="flex w-full items-center justify-between gap-3 px-3.5 py-3 text-left cursor-pointer"
+      {/* 上半区：紧凑趋势图 + 右侧无边框 KPI 摘要 */}
+      <div
+        className="flex shrink-0 flex-col border-b lg:flex-row"
+        style={{ borderColor: "var(--border-hairline)" }}
       >
-        <div className="flex min-w-0 items-center gap-3">
-          <span
-            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md ${
-              isDark ? "text-zinc-400" : "text-zinc-500"
-            }`}
-          >
-            {expanded ? (
-              <ChevronDown className="h-4 w-4" />
-            ) : (
-              <ChevronRight className="h-4 w-4" />
-            )}
-          </span>
-
-          <span
-            className={`h-2.5 w-2.5 shrink-0 rounded-full ${
-              session.is_abnormal
-                ? "bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.65)]"
-                : session.mode.toLowerCase().includes("s0")
-                  ? "bg-indigo-400"
-                  : "bg-sky-400"
-            }`}
-          />
-
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`font-mono text-xs font-medium tabular-nums ${
-                  isDark ? "text-zinc-200" : "text-zinc-800"
-                }`}
-              >
-                {formatShortTime(session.start_time)} →{" "}
-                {formatShortTime(session.end_time)}
-              </span>
-              <span
-                className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase ${
-                  session.mode.toLowerCase().includes("s0")
-                    ? isDark
-                      ? "bg-indigo-500/15 text-indigo-300"
-                      : "bg-indigo-100 text-indigo-700"
-                    : isDark
-                      ? "bg-sky-500/15 text-sky-300"
-                      : "bg-sky-100 text-sky-700"
-                }`}
-              >
-                {session.mode || "Sleep"}
-              </span>
-              {session.is_abnormal && (
-                <span
-                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                    isDark
-                      ? "bg-rose-500/20 text-rose-300"
-                      : "bg-rose-100 text-rose-700"
-                  }`}
-                >
-                  <AlertTriangle className="h-2.5 w-2.5" />
-                  异常会话
-                </span>
-              )}
-            </div>
-            <p
-              className={`mt-0.5 truncate text-xs ${
-                isDark ? "text-zinc-400" : "text-zinc-500"
-              }`}
-            >
-              唤醒源：
-              <span className={isDark ? "text-zinc-200" : "text-zinc-700"}>
-                {session.wake_source_friendly || session.wake_source || "未知"}
-              </span>
-              {session.sleep_reason ? ` · 入睡：${session.sleep_reason}` : ""}
-            </p>
-          </div>
-        </div>
-
-        {/* 右侧核心数值 */}
-        <div className="flex shrink-0 items-center gap-4 text-right">
-          <div>
-            <div
-              className={`font-mono text-xs font-semibold tabular-nums ${
-                isDark ? "text-zinc-100" : "text-zinc-900"
-              }`}
-            >
-              {formatDuration(session.duration_secs)}
-            </div>
-            <div
-              className={`text-[11px] ${isDark ? "text-zinc-500" : "text-zinc-400"}`}
-            >
-              睡眠时长
-            </div>
-          </div>
-
-          {session.drain_rate_per_hour !== null &&
-          session.drain_rate_per_hour !== undefined ? (
-            <div className="min-w-[68px]">
-              <div
-                className={`font-mono text-xs font-semibold tabular-nums ${getDrainRateColor(
-                  session.drain_rate_per_hour,
-                  isDark
-                )}`}
-              >
-                {session.drain_rate_per_hour.toFixed(2)} %/h
-              </div>
-              <div
-                className={`font-mono text-[11px] tabular-nums ${
-                  isDark ? "text-zinc-500" : "text-zinc-400"
-                }`}
-              >
-                {session.drain_percent !== null &&
-                session.drain_percent !== undefined
-                  ? `-${session.drain_percent.toFixed(1)}%`
-                  : "耗电速率"}
-              </div>
-            </div>
-          ) : session.drips_percent !== null &&
-            session.drips_percent !== undefined ? (
-            <div className="min-w-[68px]">
-              <div
-                className={`font-mono text-xs font-semibold tabular-nums ${getDripsColor(
-                  session.drips_percent,
-                  isDark
-                )}`}
-              >
-                {session.drips_percent.toFixed(1)}%
-              </div>
-              <div
-                className={`text-[11px] ${isDark ? "text-zinc-500" : "text-zinc-400"}`}
-              >
-                DRIPS 占比
-              </div>
-            </div>
+        <div className="min-w-0 flex-1 px-3 py-2">
+          {chartSessions.length > 0 ? (
+            <EChartBox option={chartOption} height={156} theme={theme} />
           ) : (
-            <div className="min-w-[68px]">
-              <div
-                className={`font-mono text-xs font-semibold tabular-nums ${
-                  isDark ? "text-sky-400" : "text-sky-600"
-                }`}
-              >
-                {formatMs(session.wake_duration_ms)}
-              </div>
-              <div
-                className={`text-[11px] ${isDark ? "text-zinc-500" : "text-zinc-400"}`}
-              >
-                唤醒耗时
-              </div>
+            <div className="flex h-[156px] items-center justify-center text-[12px] text-[var(--text-muted)]">
+              {loading ? "正在解析系统睡眠与唤醒日志..." : "暂无睡眠会话趋势数据"}
             </div>
           )}
         </div>
-      </button>
 
-      {/* 展开详情 */}
-      {expanded && (
         <div
-          className={`space-y-3 border-t px-4 py-3.5 text-xs ${
-            isDark
-              ? "border-zinc-800/80 bg-zinc-950/70"
-              : "border-zinc-200/80 bg-white/80"
-          }`}
+          className="grid shrink-0 grid-cols-4 border-t px-4 py-3 lg:w-[340px] lg:grid-cols-2 lg:gap-x-4 lg:gap-y-3 lg:border-t-0 lg:border-l"
+          style={{ borderColor: "var(--border-hairline)" }}
         >
-          {/* 详细信息网格 */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div
-              className={`rounded-lg p-3 ${
-                isDark
-                  ? "bg-zinc-900/70 border border-zinc-800/70"
-                  : "bg-zinc-50 border border-zinc-200/70"
-              }`}
-            >
-              <div
-                className={`text-[11px] font-medium ${isDark ? "text-zinc-400" : "text-zinc-500"}`}
-              >
-                起止时间与入睡原因
-              </div>
-              <div
-                className={`mt-1.5 space-y-1 font-mono tabular-nums ${
-                  isDark ? "text-zinc-200" : "text-zinc-800"
-                }`}
-              >
-                <div>入睡：{formatFullTime(session.start_time)}</div>
-                <div>唤醒：{formatFullTime(session.end_time)}</div>
-              </div>
-              <div
-                className={`mt-1.5 ${isDark ? "text-zinc-400" : "text-zinc-600"}`}
-              >
-                入睡原因：{session.sleep_reason || "未知"}
-              </div>
+          <div>
+            <div className="text-[12px] font-medium text-[var(--text-muted)]">
+              睡眠会话
             </div>
+            <div className="mt-1 flex items-baseline gap-2">
+              <span className="metric-value text-[var(--text-primary)]">
+                {summaryStats.total}
+              </span>
+              <span className="text-[12px] text-[var(--text-muted)]">·</span>
+              <span
+                className="tnum text-[12.5px] font-semibold"
+                style={{
+                  color:
+                    summaryStats.abnormalCount > 0
+                      ? "var(--sem-rose)"
+                      : "var(--sem-green)",
+                }}
+              >
+                {summaryStats.abnormalCount > 0
+                  ? `${summaryStats.abnormalCount} 异常`
+                  : "全部正常"}
+              </span>
+            </div>
+          </div>
 
+          <div>
+            <div className="text-[12px] font-medium text-[var(--text-muted)]">
+              平均时长
+            </div>
+            <div className="metric-value mt-1 text-[var(--text-primary)]">
+              {summaryStats.total > 0
+                ? formatDuration(summaryStats.avgDurationSecs)
+                : "--"}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-[12px] font-medium text-[var(--text-muted)]">
+              {summaryStats.avgDrainRate !== null
+                ? "平均耗电率"
+                : summaryStats.avgDrips !== null
+                  ? "平均 DRIPS"
+                  : "平均唤醒耗时"}
+            </div>
+            <div className="metric-value mt-1 text-[var(--text-primary)]">
+              {summaryStats.avgDrainRate !== null
+                ? `${summaryStats.avgDrainRate.toFixed(2)} %/h`
+                : summaryStats.avgDrips !== null
+                  ? `${summaryStats.avgDrips.toFixed(1)}%`
+                  : formatMs(summaryStats.avgWakeMs)}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-[12px] font-medium text-[var(--text-muted)]">
+              主要唤醒源
+            </div>
             <div
-              className={`rounded-lg p-3 ${
-                isDark
-                  ? "bg-zinc-900/70 border border-zinc-800/70"
-                  : "bg-zinc-50 border border-zinc-200/70"
-              }`}
+              className="mt-1.5 truncate text-[13px] font-semibold text-[var(--text-primary)]"
+              title={
+                summaryStats.topOffender?.friendly_name ||
+                summaryStats.topOffender?.name ||
+                "无明显异常"
+              }
             >
-              <div
-                className={`text-[11px] font-medium ${isDark ? "text-zinc-400" : "text-zinc-500"}`}
-              >
-                唤醒来源与排查建议
-              </div>
-              <div
-                className={`mt-1.5 font-semibold ${isDark ? "text-zinc-100" : "text-zinc-900"}`}
-              >
-                {session.wake_source_friendly || session.wake_source || "未知"}
-              </div>
-              {session.wake_source &&
-                session.wake_source !== session.wake_source_friendly && (
-                  <div
-                    className={`mt-0.5 break-all font-mono text-[11px] ${
-                      isDark ? "text-zinc-500" : "text-zinc-400"
-                    }`}
+              {summaryStats.topOffender?.friendly_name ||
+                summaryStats.topOffender?.name ||
+                "无明显异常"}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 下半主体：Argus Master-Detail（左侧 34px 高清晰表 + 右侧 340px 检查器） */}
+      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+        {/* 左侧高密度会话表 */}
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <table className="w-full border-collapse text-left text-[13px]">
+            <thead
+              className="sticky top-0 z-10 border-b text-[12px] font-medium text-[var(--text-muted)]"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "var(--border-hairline)",
+              }}
+            >
+              <tr>
+                <th className="py-2 pl-4 pr-2 font-medium">开始时间</th>
+                <th className="px-2 py-2 text-right font-medium">时长</th>
+                <th className="px-2 py-2 text-right font-medium">耗电率</th>
+                <th className="px-3 py-2 font-medium">唤醒来源</th>
+                <th className="py-2 pl-2 pr-4 text-right font-medium">
+                  {summaryStats.hasDrips ? "DRIPS 占比" : "唤醒耗时"}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredSessions.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={5}
+                    className="py-12 text-center text-[13px] text-[var(--text-muted)]"
                   >
-                    原始标识：{session.wake_source}
+                    {loading
+                      ? "正在加载睡眠记录..."
+                      : onlyAbnormal
+                        ? "无异常睡眠会话"
+                        : "暂无睡眠记录"}
+                  </td>
+                </tr>
+              ) : (
+                filteredSessions.map((s) => {
+                  const isSelected = selectedSession?.id === s.id;
+                  const drainBg =
+                    s.drain_rate_per_hour !== null && s.drain_rate_per_hour >= 4
+                      ? "var(--heat-high)"
+                      : s.drain_rate_per_hour !== null &&
+                          s.drain_rate_per_hour >= 2
+                        ? "var(--heat-warn)"
+                        : "transparent";
+
+                  return (
+                    <tr
+                      key={s.id}
+                      onClick={() => {
+                        setSelectedId(s.id);
+                        setInspectorTab("session");
+                      }}
+                      className="cursor-pointer border-b transition-colors hover:bg-[var(--bg-row-hover)]"
+                      style={{
+                        borderColor: "var(--border-subtle)",
+                        backgroundColor: isSelected
+                          ? "var(--bg-row-selected)"
+                          : "transparent",
+                      }}
+                    >
+                      <td className="tnum relative py-2 pl-4 pr-2 font-medium text-[var(--text-primary)]">
+                        {isSelected && (
+                          <span
+                            className="absolute top-1 bottom-1 left-0 w-[3px] rounded-r"
+                            style={{ backgroundColor: "var(--accent)" }}
+                          />
+                        )}
+                        <span className="inline-flex items-center gap-2">
+                          <span
+                            className="h-1.5 w-1.5 shrink-0 rounded-full"
+                            style={{
+                              backgroundColor: s.is_abnormal
+                                ? "var(--sem-rose)"
+                                : "var(--sem-green)",
+                            }}
+                          />
+                          {formatShortTime(s.start_time)}
+                        </span>
+                      </td>
+
+                      <td className="tnum px-2 py-2 text-right text-[var(--text-secondary)]">
+                        {formatDuration(s.duration_secs)}
+                      </td>
+
+                      <td
+                        className="tnum px-2 py-2 text-right font-medium text-[var(--text-primary)]"
+                        style={{ backgroundColor: drainBg }}
+                      >
+                        {s.drain_rate_per_hour !== null
+                          ? `${s.drain_rate_per_hour.toFixed(2)}%/h`
+                          : "--"}
+                      </td>
+
+                      <td
+                        className="max-w-[220px] truncate px-3 py-2 text-[var(--text-primary)]"
+                        title={s.wake_source_friendly || s.wake_source}
+                      >
+                        {s.wake_source_friendly || s.wake_source || "未知"}
+                      </td>
+
+                      <td className="tnum py-2 pl-2 pr-4 text-right text-[var(--text-secondary)]">
+                        {s.drips_percent !== null
+                          ? `${s.drips_percent.toFixed(0)}%`
+                          : formatMs(s.wake_duration_ms)}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* 右侧 340px 检查器（会话详情 / 元凶排行 / 可唤醒外设） */}
+        <aside
+          className="flex min-h-0 w-full shrink-0 flex-col border-t lg:w-[340px] lg:border-t-0 lg:border-l"
+          style={{ borderColor: "var(--border-hairline)" }}
+        >
+          <div
+            className="flex shrink-0 items-center justify-between border-b px-3 py-2"
+            style={{ borderColor: "var(--border-hairline)" }}
+          >
+            <div className="slumber-segmented w-full justify-between">
+              <button
+                type="button"
+                data-active={inspectorTab === "session"}
+                onClick={() => setInspectorTab("session")}
+                className="slumber-segmented-item flex-1"
+              >
+                会话详情
+              </button>
+              <button
+                type="button"
+                data-active={inspectorTab === "offenders"}
+                onClick={() => setInspectorTab("offenders")}
+                className="slumber-segmented-item flex-1"
+              >
+                元凶 ({data?.top_offenders.length ?? 0})
+              </button>
+              <button
+                type="button"
+                data-active={inspectorTab === "devices"}
+                onClick={() => setInspectorTab("devices")}
+                className="slumber-segmented-item flex-1"
+              >
+                唤醒外设 ({data?.wake_armed_devices.length ?? 0})
+              </button>
+            </div>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto p-4 text-[13px]">
+            {inspectorTab === "session" && (
+              <>
+                {selectedSession ? (
+                  <div className="space-y-4">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="section-title">
+                          {selectedSession.mode.toUpperCase()} 会话
+                        </span>
+                        <span
+                          className="text-[12.5px] font-semibold"
+                          style={{
+                            color: selectedSession.is_abnormal
+                              ? "var(--sem-rose)"
+                              : "var(--sem-green)",
+                          }}
+                        >
+                          {selectedSession.is_abnormal ? "异常" : "正常"}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[var(--text-muted)]">入睡</span>
+                        <span className="tnum font-medium text-[var(--text-primary)]">
+                          {formatFullTime(selectedSession.start_time)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[var(--text-muted)]">唤醒</span>
+                        <span className="tnum font-medium text-[var(--text-primary)]">
+                          {formatFullTime(selectedSession.end_time)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-3">
+                        <span className="shrink-0 text-[var(--text-muted)]">
+                          入睡原因
+                        </span>
+                        <span className="text-right font-medium">
+                          {selectedSession.sleep_reason || "--"}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[var(--text-muted)]">电量变化</span>
+                        <span
+                          className="tnum font-medium"
+                          style={{
+                            color:
+                              selectedSession.energy_drain_mwh !== null &&
+                              selectedSession.energy_drain_mwh < 0
+                                ? "var(--sem-green)"
+                                : selectedSession.energy_drain_mwh !== null &&
+                                    selectedSession.energy_drain_mwh > 0
+                                  ? "var(--sem-amber)"
+                                  : "var(--text-primary)",
+                          }}
+                        >
+                          {selectedSession.energy_drain_mwh === null
+                            ? "--"
+                            : selectedSession.energy_drain_mwh > 0
+                              ? `耗电 ${selectedSession.energy_drain_mwh.toLocaleString()} mWh`
+                              : selectedSession.energy_drain_mwh < 0
+                                ? `充电 +${Math.abs(selectedSession.energy_drain_mwh).toLocaleString()} mWh`
+                                : "0 mWh"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* S3 唤醒耗时拆解 */}
+                    {(selectedSession.bios_init_ms !== null ||
+                      selectedSession.driver_init_ms !== null ||
+                      selectedSession.wake_duration_ms !== null) && (
+                      <div
+                        className="space-y-2 border-t pt-3.5"
+                        style={{ borderColor: "var(--border-hairline)" }}
+                      >
+                        <div className="text-[12.5px] font-semibold text-[var(--text-secondary)]">
+                          唤醒耗时拆解
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[var(--text-muted)]">
+                            BIOS 初始化
+                          </span>
+                          <span className="tnum font-medium">
+                            {formatMs(selectedSession.bios_init_ms)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[var(--text-muted)]">
+                            驱动恢复
+                          </span>
+                          <span className="tnum font-medium">
+                            {formatMs(selectedSession.driver_init_ms)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[var(--text-muted)]">
+                            总唤醒耗时
+                          </span>
+                          <span className="tnum font-semibold">
+                            {formatMs(selectedSession.wake_duration_ms)}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* S0ix DRIPS 深度待机比例条 */}
+                    {selectedSession.drips_percent !== null && (
+                      <div
+                        className="space-y-2 border-t pt-3.5"
+                        style={{ borderColor: "var(--border-hairline)" }}
+                      >
+                        <div className="flex justify-between text-[12.5px]">
+                          <span className="font-medium text-[var(--text-secondary)]">
+                            DRIPS 深度待机占比
+                          </span>
+                          <span className="tnum font-semibold">
+                            {selectedSession.drips_percent.toFixed(1)}%
+                          </span>
+                        </div>
+                        <div
+                          className="h-1.5 w-full overflow-hidden rounded-full"
+                          style={{ backgroundColor: "var(--bg-control)" }}
+                        >
+                          <div
+                            className="h-full"
+                            style={{
+                              width: `${Math.min(100, Math.max(0, selectedSession.drips_percent))}%`,
+                              backgroundColor:
+                                selectedSession.drips_percent >= 80
+                                  ? "var(--sem-green)"
+                                  : "var(--sem-amber)",
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 唤醒源解读与建议 */}
+                    <div
+                      className="space-y-1.5 border-t pt-3.5"
+                      style={{ borderColor: "var(--border-hairline)" }}
+                    >
+                      <div className="text-[12.5px] font-semibold text-[var(--text-secondary)]">
+                        唤醒来源与排查建议
+                      </div>
+                      <div className="font-semibold text-[var(--text-primary)]">
+                        {selectedSession.wake_source_friendly ||
+                          selectedSession.wake_source}
+                      </div>
+                      {selectedSession.wake_source && (
+                        <div className="font-code break-all text-[12px] text-[var(--text-muted)]">
+                          {selectedSession.wake_source}
+                        </div>
+                      )}
+                      {selectedSession.wake_advice && (
+                        <p className="text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+                          {selectedSession.wake_advice}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="py-10 text-center text-[var(--text-muted)]">
+                    点击左侧任意睡眠会话查看详情
                   </div>
                 )}
-              {session.wake_advice && (
-                <div
-                  className={`mt-1.5 leading-relaxed ${
-                    isDark ? "text-indigo-300/90" : "text-indigo-700"
-                  }`}
-                >
-                  建议：{session.wake_advice}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* 耗电指标行 */}
-          {(session.energy_drain_mwh !== null ||
-            session.drain_percent !== null ||
-            session.drain_rate_per_hour !== null) && (
-            <div className="grid grid-cols-3 gap-2.5">
-              <div
-                className={`rounded-lg px-3 py-2 ${
-                  isDark
-                    ? "bg-zinc-900/60 border border-zinc-800/60"
-                    : "bg-zinc-50 border border-zinc-200/70"
-                }`}
-              >
-                <div
-                  className={`text-[11px] ${isDark ? "text-zinc-400" : "text-zinc-500"}`}
-                >
-                  能量消耗
-                </div>
-                <div
-                  className={`mt-0.5 font-mono text-sm font-semibold tabular-nums ${
-                    isDark ? "text-zinc-100" : "text-zinc-900"
-                  }`}
-                >
-                  {session.energy_drain_mwh !== null &&
-                  session.energy_drain_mwh !== undefined
-                    ? `${session.energy_drain_mwh.toLocaleString()} mWh`
-                    : "--"}
-                </div>
-              </div>
-              <div
-                className={`rounded-lg px-3 py-2 ${
-                  isDark
-                    ? "bg-zinc-900/60 border border-zinc-800/60"
-                    : "bg-zinc-50 border border-zinc-200/70"
-                }`}
-              >
-                <div
-                  className={`text-[11px] ${isDark ? "text-zinc-400" : "text-zinc-500"}`}
-                >
-                  掉电比例
-                </div>
-                <div
-                  className={`mt-0.5 font-mono text-sm font-semibold tabular-nums ${
-                    isDark ? "text-zinc-100" : "text-zinc-900"
-                  }`}
-                >
-                  {session.drain_percent !== null &&
-                  session.drain_percent !== undefined
-                    ? `${session.drain_percent.toFixed(1)}%`
-                    : "--"}
-                </div>
-              </div>
-              <div
-                className={`rounded-lg px-3 py-2 ${
-                  isDark
-                    ? "bg-zinc-900/60 border border-zinc-800/60"
-                    : "bg-zinc-50 border border-zinc-200/70"
-                }`}
-              >
-                <div
-                  className={`text-[11px] ${isDark ? "text-zinc-400" : "text-zinc-500"}`}
-                >
-                  每小时耗电率
-                </div>
-                <div
-                  className={`mt-0.5 font-mono text-sm font-semibold tabular-nums ${getDrainRateColor(
-                    session.drain_rate_per_hour,
-                    isDark
-                  )}`}
-                >
-                  {session.drain_rate_per_hour !== null &&
-                  session.drain_rate_per_hour !== undefined
-                    ? `${session.drain_rate_per_hour.toFixed(2)} %/h`
-                    : "--"}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* S0ix DRIPS 深度睡眠占比条 */}
-          {session.drips_percent !== null &&
-            session.drips_percent !== undefined && (
-              <div
-                className={`rounded-lg p-3 ${
-                  isDark
-                    ? "bg-zinc-900/60 border border-zinc-800/60"
-                    : "bg-zinc-50 border border-zinc-200/70"
-                }`}
-              >
-                <div className="mb-1.5 flex items-center justify-between">
-                  <span
-                    className={`font-medium ${isDark ? "text-zinc-300" : "text-zinc-700"}`}
-                  >
-                    DRIPS 深度低功耗占比（Modern Standby）
-                  </span>
-                  <span
-                    className={`font-mono font-semibold tabular-nums ${getDripsColor(
-                      session.drips_percent,
-                      isDark
-                    )}`}
-                  >
-                    {session.drips_percent.toFixed(1)}%
-                  </span>
-                </div>
-                <div
-                  className={`h-2 w-full overflow-hidden rounded-full ${
-                    isDark ? "bg-zinc-800" : "bg-zinc-200"
-                  }`}
-                >
-                  <div
-                    className={`h-full rounded-full transition-all ${
-                      session.drips_percent >= 85
-                        ? "bg-emerald-500"
-                        : session.drips_percent >= 60
-                          ? "bg-amber-500"
-                          : "bg-rose-500"
-                    }`}
-                    style={{
-                      width: `${Math.max(0, Math.min(100, session.drips_percent))}%`,
-                    }}
-                  />
-                </div>
-              </div>
+              </>
             )}
 
-          {/* S3 BIOS / 驱动唤醒耗时分解 */}
-          {hasBiosOrDriver && (
-            <div
-              className={`rounded-lg p-3 ${
-                isDark
-                  ? "bg-zinc-900/60 border border-zinc-800/60"
-                  : "bg-zinc-50 border border-zinc-200/70"
-              }`}
-            >
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                <span
-                  className={`inline-flex items-center gap-1.5 font-medium ${
-                    isDark ? "text-zinc-300" : "text-zinc-700"
-                  }`}
-                >
-                  <Cpu className="h-3.5 w-3.5" />
-                  S3 唤醒耗时分解
-                </span>
-                <span
-                  className={`font-mono font-semibold tabular-nums ${
-                    isDark ? "text-sky-400" : "text-sky-600"
-                  }`}
-                >
-                  总计 {formatMs(session.wake_duration_ms)}
-                </span>
-              </div>
-              <div
-                className={`flex h-2 w-full overflow-hidden rounded-full ${
-                  isDark ? "bg-zinc-800" : "bg-zinc-200"
-                }`}
-              >
-                {biosPct > 0 && (
-                  <div
-                    className="h-full bg-indigo-500"
-                    style={{ width: `${biosPct}%` }}
-                    title={`BIOS 初始化: ${formatMs(session.bios_init_ms)}`}
-                  />
-                )}
-                {driverPct > 0 && (
-                  <div
-                    className="h-full bg-sky-400"
-                    style={{ width: `${driverPct}%` }}
-                    title={`驱动恢复: ${formatMs(session.driver_init_ms)}`}
-                  />
-                )}
-              </div>
-              <div
-                className={`mt-2 flex flex-wrap items-center gap-4 font-mono text-[11px] tabular-nums ${
-                  isDark ? "text-zinc-400" : "text-zinc-600"
-                }`}
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-indigo-500" />
-                  BIOS 初始化：{formatMs(session.bios_init_ms)}
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-sky-400" />
-                  驱动恢复：{formatMs(session.driver_init_ms)}
-                </span>
-              </div>
-            </div>
-          )}
-
-          {/* 会话内活跃元凶 */}
-          {session.offenders.length > 0 && (
-            <div className="space-y-1.5">
-              <div
-                className={`text-[11px] font-medium ${isDark ? "text-zinc-400" : "text-zinc-500"}`}
-              >
-                本次会话活跃组件 / 元凶 ({session.offenders.length})
-              </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {session.offenders.map((off, idx) => (
-                  <div
-                    key={`${off.name}-${idx}`}
-                    className={`rounded-lg p-2.5 ${
-                      isDark
-                        ? "bg-zinc-900/70 border border-zinc-800/70"
-                        : "bg-zinc-50 border border-zinc-200/80"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`truncate font-medium ${
-                          isDark ? "text-zinc-100" : "text-zinc-900"
-                        }`}
-                      >
-                        {off.friendly_name || off.name}
-                      </span>
-                      {off.active_percent !== null &&
-                        off.active_percent !== undefined && (
-                          <span
-                            className={`shrink-0 font-mono font-semibold tabular-nums ${
-                              off.active_percent >= 10
-                                ? isDark
-                                  ? "text-rose-400"
-                                  : "text-rose-600"
-                                : isDark
-                                  ? "text-amber-400"
-                                  : "text-amber-600"
-                            }`}
-                          >
-                            {off.active_percent.toFixed(1)}%
-                          </span>
-                        )}
-                    </div>
-                    {off.advice && (
-                      <p
-                        className={`mt-1 text-[11px] leading-relaxed ${
-                          isDark ? "text-zinc-400" : "text-zinc-600"
-                        }`}
-                      >
+            {inspectorTab === "offenders" && (
+              <div className="space-y-3.5">
+                {(data?.top_offenders ?? []).length === 0 ? (
+                  <div className="py-10 text-center text-[var(--text-muted)]">
+                    近期未发现高频异常唤醒或耗电元凶
+                  </div>
+                ) : (
+                  data?.top_offenders.map((off, idx) => (
+                    <div
+                      key={`${off.name}-${idx}`}
+                      className="border-b pb-3 last:border-b-0"
+                      style={{ borderColor: "var(--border-subtle)" }}
+                    >
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          {off.friendly_name || off.name}
+                        </span>
+                        <span className="tnum shrink-0 text-[12px] font-medium text-[var(--text-secondary)]">
+                          {off.active_percent !== null
+                            ? `${off.active_percent.toFixed(1)}%`
+                            : `${off.hit_count} 次`}
+                        </span>
+                      </div>
+                      <div className="font-code mt-0.5 truncate text-[11.5px] text-[var(--text-muted)]">
+                        {off.name}
+                      </div>
+                      <p className="mt-1.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
                         {off.advice}
                       </p>
-                    )}
-                  </div>
-                ))}
+                    </div>
+                  ))
+                )}
               </div>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
+            )}
 
-/* ---------------- 子组件：元凶排行项 ---------------- */
+            {inspectorTab === "devices" && (
+              <div className="space-y-3.5">
+                {(data?.wake_armed_devices ?? []).length === 0 ? (
+                  <div className="py-6 text-center text-[var(--text-muted)]">
+                    当前无启用唤醒权限的外设
+                  </div>
+                ) : (
+                  data?.wake_armed_devices.map((dev, idx) => (
+                    <div
+                      key={`${dev.name}-${idx}`}
+                      className="border-b pb-3 last:border-b-0"
+                      style={{ borderColor: "var(--border-subtle)" }}
+                    >
+                      <div className="font-semibold text-[var(--text-primary)]">
+                        {dev.friendly_name}
+                      </div>
+                      <div className="font-code mt-0.5 break-all text-[11.5px] text-[var(--text-muted)]">
+                        {dev.name}
+                      </div>
+                      <p className="mt-1.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+                        {dev.advice}
+                      </p>
+                    </div>
+                  ))
+                )}
 
-function OffenderCard({
-  offender,
-  rank,
-  isDark,
-}: {
-  offender: SleepOffender;
-  rank: number;
-  isDark: boolean;
-}) {
-  return (
-    <div
-      className={`rounded-lg border p-3 ${
-        isDark
-          ? "bg-zinc-950/60 border-zinc-800/70"
-          : "bg-zinc-50/90 border-zinc-200/80"
-      }`}
-    >
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <span
-            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded font-mono text-[11px] font-semibold tabular-nums ${
-              rank === 1
-                ? isDark
-                  ? "bg-rose-500/20 text-rose-300"
-                  : "bg-rose-100 text-rose-700"
-                : rank === 2
-                  ? isDark
-                    ? "bg-amber-500/20 text-amber-300"
-                    : "bg-amber-100 text-amber-700"
-                  : isDark
-                    ? "bg-zinc-800 text-zinc-400"
-                    : "bg-zinc-200 text-zinc-600"
-            }`}
-          >
-            {rank}
-          </span>
-          <div className="min-w-0">
-            <div
-              className={`truncate text-xs font-semibold ${
-                isDark ? "text-zinc-100" : "text-zinc-900"
-              }`}
-              title={offender.friendly_name || offender.name}
-            >
-              {offender.friendly_name || offender.name}
-            </div>
-            {offender.name && offender.name !== offender.friendly_name && (
-              <div
-                className={`truncate font-mono text-[10px] ${
-                  isDark ? "text-zinc-500" : "text-zinc-400"
-                }`}
-                title={offender.name}
-              >
-                {offender.name}
+                {(data?.wake_timers ?? []).length > 0 && (
+                  <div
+                    className="border-t pt-3.5"
+                    style={{ borderColor: "var(--border-hairline)" }}
+                  >
+                    <div className="mb-2 text-[12.5px] font-semibold text-[var(--text-secondary)]">
+                      活跃唤醒定时器 ({data?.wake_timers.length})
+                    </div>
+                    <div className="font-code space-y-1.5 text-[12px] text-[var(--text-secondary)]">
+                      {data?.wake_timers.map((t, i) => (
+                        <div key={i} className="break-all">
+                          {t}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
-        </div>
-
-        <div className="shrink-0 text-right font-mono text-xs tabular-nums">
-          {offender.active_percent !== null &&
-          offender.active_percent !== undefined ? (
-            <span className={isDark ? "text-rose-400" : "text-rose-600"}>
-              {offender.active_percent.toFixed(1)}%
-            </span>
-          ) : (
-            <span className={isDark ? "text-amber-400" : "text-amber-600"}>
-              {offender.hit_count} 次
-            </span>
-          )}
-        </div>
+        </aside>
       </div>
-
-      {offender.advice && (
-        <p
-          className={`mt-2 text-[11px] leading-relaxed ${
-            isDark ? "text-zinc-400" : "text-zinc-600"
-          }`}
-        >
-          {offender.advice}
-        </p>
-      )}
-    </div>
-  );
-}
-
-/* ---------------- 子组件：可唤醒外设项 ---------------- */
-
-function WakeDeviceCard({
-  device,
-  isDark,
-}: {
-  device: WakeDevice;
-  isDark: boolean;
-}) {
-  return (
-    <div
-      className={`rounded-lg border p-2.5 ${
-        isDark
-          ? "bg-zinc-950/60 border-zinc-800/70"
-          : "bg-zinc-50/90 border-zinc-200/80"
-      }`}
-    >
-      <div
-        className={`text-xs font-medium ${isDark ? "text-zinc-100" : "text-zinc-900"}`}
-      >
-        {device.friendly_name || device.name}
-      </div>
-      {device.name && device.name !== device.friendly_name && (
-        <div
-          className={`mt-0.5 break-all font-mono text-[10px] ${
-            isDark ? "text-zinc-500" : "text-zinc-400"
-          }`}
-        >
-          {device.name}
-        </div>
-      )}
-      {device.advice && (
-        <p
-          className={`mt-1 text-[11px] leading-relaxed ${
-            isDark ? "text-zinc-400" : "text-zinc-600"
-          }`}
-        >
-          {device.advice}
-        </p>
-      )}
     </div>
   );
 }

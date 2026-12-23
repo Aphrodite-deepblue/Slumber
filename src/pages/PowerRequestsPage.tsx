@@ -1,19 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  CheckCircle2,
-  Cpu,
-  Monitor,
-  Moon,
-  Pause,
-  Play,
-  Radio,
-  RefreshCw,
-  ShieldAlert,
-  Terminal,
-} from "lucide-react";
+import { Pause, Play, RefreshCw } from "lucide-react";
 import ElevationBanner from "../components/ElevationBanner";
 import { getPowerRequests } from "../services/api";
-import type { PowerRequestItem, PowerRequestsData } from "../types/slumber";
+import type { PowerRequestsData } from "../types/slumber";
 
 export interface PowerRequestsPageProps {
   isActive: boolean;
@@ -21,42 +10,26 @@ export interface PowerRequestsPageProps {
   onRestartAdmin: () => void;
 }
 
-interface CategoryMeta {
-  key: string;
-  title: string;
-  subtitle: string;
-  icon: typeof Monitor;
-  accentClass: string;
-}
-
-const PRIMARY_CATEGORIES: CategoryMeta[] = [
+const CHANNEL_DOCS = [
   {
     key: "DISPLAY",
-    title: "DISPLAY · 阻止自动息屏",
-    subtitle: "视频播放、会议共享或全屏应用通常会持有显示电源锁",
-    icon: Monitor,
-    accentClass: "text-amber-500 bg-amber-500/15",
+    label: "阻止自动息屏",
+    desc: "视频播放、在线会议共享、全屏演示或游戏进程通常持有显示锁",
   },
   {
     key: "SYSTEM",
-    title: "SYSTEM · 阻止系统睡眠",
-    subtitle: "音频播放、文件下载、备份任务或驱动会阻止进入睡眠",
-    icon: Moon,
-    accentClass: "text-rose-500 bg-rose-500/15",
+    label: "阻止进入睡眠",
+    desc: "音频流占用、文件下载、后台备份、杀毒扫描或驱动阻止系统休眠",
   },
   {
     key: "AWAYMODE",
-    title: "AWAYMODE · 离开模式",
-    subtitle: "允许黑屏但保持主机在后台继续执行录制/媒体任务",
-    icon: Radio,
-    accentClass: "text-indigo-400 bg-indigo-500/15",
+    label: "离开模式锁",
+    desc: "允许关闭显示器但保持主机在后台继续执行媒体录制/任务",
   },
   {
     key: "EXECUTION",
-    title: "EXECUTION · 后台执行锁",
-    subtitle: "防止现代待机或挂起状态中断关键后台进程执行",
-    icon: Cpu,
-    accentClass: "text-cyan-500 bg-cyan-500/15",
+    label: "后台执行锁",
+    desc: "防止现代待机挂起中断关键系统服务或进程执行",
   },
 ];
 
@@ -79,6 +52,8 @@ export default function PowerRequestsPage({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [autoPoll, setAutoPoll] = useState(true);
+  const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
+
   const seqRef = useRef(0);
   const hasLoadedRef = useRef(false);
 
@@ -101,7 +76,6 @@ export default function PowerRequestsPage({
     }
   }, []);
 
-  // 仅在当前页面可见且已提权时执行链式 3 秒静默轮询（杜绝叠栈与按钮闪烁）
   useEffect(() => {
     if (!isActive || !isElevated) return;
 
@@ -120,89 +94,107 @@ export default function PowerRequestsPage({
     void tick(!hasLoadedRef.current);
     return () => {
       cancelled = true;
-      if (timerId !== null) {
-        window.clearTimeout(timerId);
-      }
+      if (timerId !== null) window.clearTimeout(timerId);
     };
   }, [isActive, isElevated, autoPoll, scanNow]);
 
-  const grouped = useMemo(() => {
-    const map = new Map<string, PowerRequestItem[]>();
-    for (const cat of PRIMARY_CATEGORIES) {
-      map.set(cat.key, []);
-    }
-    const others: PowerRequestItem[] = [];
-
+  const counts = useMemo(() => {
+    const map: Record<string, number> = {
+      ALL: 0,
+      DISPLAY: 0,
+      SYSTEM: 0,
+      AWAYMODE: 0,
+      EXECUTION: 0,
+      OTHER: 0,
+    };
     for (const item of data?.items ?? []) {
-      const key = item.category.toUpperCase();
-      if (map.has(key)) {
-        map.get(key)!.push(item);
-      } else {
-        others.push(item);
-      }
+      map.ALL += 1;
+      const k = item.category.toUpperCase();
+      if (k in map) map[k] += 1;
+      else map.OTHER += 1;
     }
-    return { map, others };
+    return map;
   }, [data]);
 
+  const filteredItems = useMemo(() => {
+    const list = data?.items ?? [];
+    if (categoryFilter === "ALL") return list;
+    if (categoryFilter === "OTHER") {
+      return list.filter(
+        (i) =>
+          !["DISPLAY", "SYSTEM", "AWAYMODE", "EXECUTION"].includes(
+            i.category.toUpperCase(),
+          ),
+      );
+    }
+    return list.filter((i) => i.category.toUpperCase() === categoryFilter);
+  }, [data, categoryFilter]);
+
   const needsElevation = !isElevated || Boolean(data?.requires_elevation);
-  const totalCount = data?.items?.length ?? 0;
 
   return (
-    <div className="space-y-5 pb-6">
-      {/* 顶部控制栏 */}
-      <div className="slumber-card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/15 text-amber-500">
-            <ShieldAlert className="h-4 w-4" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                实时电源锁监控（powercfg /requests）
-              </h2>
-              {!needsElevation && autoPoll && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-500">
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
-                  每 3 秒自动扫描
-                </span>
-              )}
-            </div>
-            <p className="text-xs text-[var(--text-muted)]">
-              快速定位导致电脑无法自动息屏或无法进入睡眠的进程、音频流与硬件驱动
-            </p>
+    <div className="flex h-full min-h-0 flex-col">
+      {/* 顶部紧凑 38px 控制条 */}
+      <div
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3.5 py-1.5"
+        style={{ borderColor: "var(--border-hairline)" }}
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="slumber-segmented">
+            {[
+              { id: "ALL", label: `全部 (${counts.ALL})` },
+              { id: "DISPLAY", label: `DISPLAY (${counts.DISPLAY})` },
+              { id: "SYSTEM", label: `SYSTEM (${counts.SYSTEM})` },
+              { id: "AWAYMODE", label: `AWAYMODE (${counts.AWAYMODE})` },
+              { id: "EXECUTION", label: `EXECUTION (${counts.EXECUTION})` },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                data-active={categoryFilter === tab.id}
+                onClick={() => setCategoryFilter(tab.id)}
+                className="slumber-segmented-item tnum"
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2">
           {!needsElevation && (
             <>
-              <span className="mr-1 font-mono text-xs tabular-nums text-[var(--text-muted)]">
-                上次扫描 {formatScanTime(data?.scanned_at_ms)}
+              <span className="tnum text-[12px] text-[var(--text-muted)]">
+                上次 {formatScanTime(data?.scanned_at_ms)}
               </span>
               <button
                 type="button"
                 onClick={() => setAutoPoll((v) => !v)}
-                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                className="slumber-btn"
+                style={
                   autoPoll
-                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
-                }`}
+                    ? {
+                        borderColor: "var(--accent-border)",
+                        color: "var(--accent)",
+                      }
+                    : undefined
+                }
               >
                 {autoPoll ? (
-                  <Pause className="h-3.5 w-3.5" />
+                  <Pause className="h-3 w-3" />
                 ) : (
-                  <Play className="h-3.5 w-3.5" />
+                  <Play className="h-3 w-3" />
                 )}
-                {autoPoll ? "暂停轮询" : "开启 3s 轮询"}
+                {autoPoll ? "暂停 3s 轮询" : "开启轮询"}
               </button>
               <button
                 type="button"
                 onClick={() => void scanNow(true)}
                 disabled={loading}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-surface-hover)] disabled:opacity-60"
+                className="slumber-btn"
               >
                 <RefreshCw
-                  className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+                  className={`h-3 w-3 ${loading ? "animate-spin" : ""}`}
                 />
                 立即扫描
               </button>
@@ -212,205 +204,170 @@ export default function PowerRequestsPage({
       </div>
 
       {error && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-500">
+        <div
+          className="shrink-0 border-b px-4 py-2 text-[12px]"
+          style={{
+            borderColor: "var(--border-hairline)",
+            backgroundColor: "var(--sem-rose-bg)",
+            color: "var(--sem-rose)",
+          }}
+        >
           扫描电源请求失败：{error}
         </div>
       )}
 
-      {/* 未提权降级体验 */}
+      {/* 主体区 */}
       {needsElevation ? (
-        <div className="space-y-4">
+        <div className="flex-1 overflow-y-auto p-4">
           <ElevationBanner
             title="防息屏雷达需要管理员权限"
-            description="Windows 限制标准权限进程调用 powercfg /requests 读取内核级电源锁。点击右侧按钮触发 UAC 提权重启后，即可每 3 秒实时监控所有阻止息屏与睡眠的进程、驱动及音频流。"
+            description="Windows 限制标准权限进程调用 powercfg /requests 读取内核电源锁。提权重启后即可每 3 秒实时扫描所有阻止自动息屏或睡眠的进程、音频流与驱动。"
             onRestart={onRestartAdmin}
           />
 
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {PRIMARY_CATEGORIES.map((cat) => {
-              const Icon = cat.icon;
-              return (
-                <div
-                  key={cat.key}
-                  className="slumber-card p-5 opacity-75"
-                >
-                  <div className="flex items-center gap-3">
-                    <div
-                      className={`flex h-9 w-9 items-center justify-center rounded-xl ${cat.accentClass}`}
-                    >
-                      <Icon className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <div className="text-sm font-semibold text-[var(--text-primary)]">
-                        {cat.title}
-                      </div>
-                      <div className="mt-0.5 text-xs text-[var(--text-muted)]">
-                        {cat.subtitle}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+          <div
+            className="mt-5 border-t"
+            style={{ borderColor: "var(--border-hairline)" }}
+          >
+            <div className="section-title py-3">
+              提权后将实时监控以下 4 个核心内核电源锁通道
+            </div>
+            <table className="w-full border-collapse text-left text-[13px]">
+              <tbody>
+                {CHANNEL_DOCS.map((ch) => (
+                  <tr
+                    key={ch.key}
+                    className="border-t"
+                    style={{ borderColor: "var(--border-subtle)" }}
+                  >
+                    <td className="font-code w-[130px] py-2.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                      {ch.key}
+                    </td>
+                    <td className="w-[150px] py-2.5 font-medium text-[var(--text-secondary)]">
+                      {ch.label}
+                    </td>
+                    <td className="py-2.5 text-[var(--text-secondary)]">
+                      {ch.desc}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div
+            className="mt-5 grid grid-cols-1 gap-6 border-t pt-4 text-[13px] md:grid-cols-3"
+            style={{ borderColor: "var(--border-hairline)" }}
+          >
+            <div>
+              <div className="font-semibold text-[var(--text-primary)]">
+                常见防息屏元凶
+              </div>
+              <p className="mt-1.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+                浏览器后台视频/音频标签、音乐播放器、远程桌面客户端以及外接 USB 声卡驱动，常在不经意间长期持有 DISPLAY 或 SYSTEM 锁。
+              </p>
+            </div>
+            <div>
+              <div className="font-semibold text-[var(--text-primary)]">
+                无感权限降级
+              </div>
+              <p className="mt-1.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+                平时以标准权限启动可满足电池功耗、健康衰减与 S3 睡眠日志诊断；仅在排查无法息屏或读取 Modern Standby 报告时才需提权。
+              </p>
+            </div>
+            <div>
+              <div className="font-semibold text-[var(--text-primary)]">
+                快速解除电源锁
+              </div>
+              <p className="mt-1.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+                提权扫描定位到具体进程或驱动后，关闭对应软件窗口或静音网页标签，雷达将在 3 秒内自动确认锁已释放。
+              </p>
+            </div>
           </div>
         </div>
       ) : (
-        <>
-          {/* 状态总览横幅 */}
-          {totalCount === 0 ? (
-            <div className="slumber-card flex items-center gap-3.5 border-emerald-500/30 bg-emerald-500/[0.07] p-5">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-500">
-                <CheckCircle2 className="h-5 w-5" />
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {filteredItems.length === 0 ? (
+            <div className="flex h-full min-h-[240px] flex-col items-center justify-center px-6 text-center">
+              <div
+                className="inline-flex items-center gap-2 text-[14px] font-semibold"
+                style={{ color: "var(--sem-green)" }}
+              >
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: "var(--sem-green)" }}
+                />
+                {counts.ALL === 0
+                  ? "当前无活跃电源锁"
+                  : `当前 ${categoryFilter} 通道无活跃电源锁`}
               </div>
-              <div>
-                <h3 className="text-sm font-semibold text-emerald-500">
-                  当前无程序阻止息屏或睡眠
-                </h3>
-                <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                  所有 4 个核心电源请求通道均为空闲，系统将严格按照电源计划自动熄屏和休眠。
-                </p>
-              </div>
+              <p className="mt-2 max-w-md text-[13px] text-[var(--text-secondary)]">
+                {counts.ALL === 0
+                  ? "没有任何进程、音频流或硬件驱动正在阻止自动息屏与进入睡眠。"
+                  : "可切换顶部通道筛选器查看其他分类的活跃请求。"}
+              </p>
             </div>
           ) : (
-            <div className="slumber-card flex items-center justify-between gap-3.5 border-amber-500/30 bg-amber-500/[0.07] p-4">
-              <div className="flex items-center gap-3">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-500">
-                  <ShieldAlert className="h-4 w-4" />
-                </div>
-                <div>
-                  <div className="text-sm font-semibold text-[var(--text-primary)]">
-                    检测到{" "}
-                    <span className="font-mono tabular-nums text-amber-500">
-                      {totalCount}
-                    </span>{" "}
-                    个活跃电源锁
-                  </div>
-                  <div className="text-xs text-[var(--text-secondary)]">
-                    以下进程或驱动当前正在阻止系统进入空闲状态，关闭对应应用或停止音频流后会自动释放。
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* 四大分组卡片 */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            {PRIMARY_CATEGORIES.map((cat) => {
-              const Icon = cat.icon;
-              const items = grouped.map.get(cat.key) ?? [];
-              const hasItems = items.length > 0;
-
-              return (
-                <div key={cat.key} className="slumber-card flex flex-col p-5">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-3">
-                      <div
-                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${cat.accentClass}`}
-                      >
-                        <Icon className="h-4 w-4" />
-                      </div>
-                      <div>
-                        <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                          {cat.title}
-                        </h3>
-                        <p className="text-[11px] text-[var(--text-muted)]">
-                          {cat.subtitle}
-                        </p>
-                      </div>
-                    </div>
-
-                    <span
-                      className={`shrink-0 rounded-full px-2.5 py-0.5 font-mono text-xs font-semibold tabular-nums ${
-                        hasItems
-                          ? "bg-amber-500/15 text-amber-500"
-                          : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
-                      }`}
+            <table className="w-full border-collapse text-left text-[13px]">
+              <thead
+                className="sticky top-0 z-10 border-b text-[12px] font-medium text-[var(--text-muted)]"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-hairline)",
+                }}
+              >
+                <tr>
+                  <th className="w-[130px] py-2 pl-4 pr-2 font-medium">
+                    通道
+                  </th>
+                  <th className="w-[100px] px-2 py-2 font-medium">类型</th>
+                  <th className="px-2 py-2 font-medium">进程 / 驱动目标</th>
+                  <th className="py-2 pl-2 pr-4 font-medium">阻止原因</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredItems.map((item, idx) => {
+                  const cat = item.category.toUpperCase();
+                  const dotColor =
+                    cat === "DISPLAY"
+                      ? "var(--sem-amber)"
+                      : cat === "SYSTEM"
+                        ? "var(--sem-rose)"
+                        : "var(--accent)";
+                  return (
+                    <tr
+                      key={`${item.category}-${item.target}-${idx}`}
+                      className="border-b transition-colors hover:bg-[var(--bg-row-hover)]"
+                      style={{ borderColor: "var(--border-subtle)" }}
                     >
-                      {items.length}
-                    </span>
-                  </div>
-
-                  <div className="mt-4 flex-1">
-                    {!hasItems ? (
-                      <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 px-3.5 py-4 text-center text-xs text-[var(--text-muted)]">
-                        无活跃请求
-                      </div>
-                    ) : (
-                      <div className="space-y-2.5">
-                        {items.map((item, idx) => (
-                          <div
-                            key={`${item.target}-${idx}`}
-                            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3"
-                          >
-                            <div className="flex items-center gap-2">
-                              <span className="shrink-0 rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-400">
-                                {item.entry_type || "REQUEST"}
-                              </span>
-                              <span
-                                className="truncate font-mono text-xs font-semibold text-[var(--text-primary)]"
-                                title={item.target}
-                              >
-                                {item.target}
-                              </span>
-                            </div>
-                            {item.reason && (
-                              <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-                                {item.reason}
-                              </p>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* 其他额外类别（PERFBOOST / ACTIVELOCKSCREEN 等） */}
-          {grouped.others.length > 0 && (
-            <div className="slumber-card p-5">
-              <div className="mb-3 flex items-center gap-2.5">
-                <Terminal className="h-4 w-4 text-[var(--text-secondary)]" />
-                <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                  其他系统电源请求 ({grouped.others.length})
-                </h3>
-              </div>
-              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-                {grouped.others.map((item, idx) => (
-                  <div
-                    key={`${item.category}-${item.target}-${idx}`}
-                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="rounded bg-zinc-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--text-secondary)]">
-                        {item.category}
-                      </span>
-                      <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-400">
-                        {item.entry_type}
-                      </span>
-                      <span className="truncate font-mono text-xs font-medium text-[var(--text-primary)]">
+                      <td className="font-code py-2.5 pl-4 pr-2 text-[12.5px] font-medium text-[var(--text-primary)]">
+                        <span className="inline-flex items-center gap-2">
+                          <span
+                            className="h-1.5 w-1.5 rounded-full"
+                            style={{ backgroundColor: dotColor }}
+                          />
+                          {cat}
+                        </span>
+                      </td>
+                      <td className="font-code px-2 py-2.5 text-[12px] text-[var(--text-secondary)]">
+                        {item.entry_type || "REQUEST"}
+                      </td>
+                      <td
+                        className="font-code max-w-[380px] truncate px-2 py-2.5 text-[12.5px] text-[var(--text-primary)]"
+                        title={item.target}
+                      >
                         {item.target}
-                      </span>
-                    </div>
-                    {item.reason && (
-                      <p className="mt-1.5 text-xs text-[var(--text-secondary)]">
-                        {item.reason}
-                      </p>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
+                      </td>
+                      <td className="py-2.5 pl-2 pr-4 text-[var(--text-secondary)]">
+                        {item.reason || "--"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           )}
-
-          {data?.raw_notice && (
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-4 py-2.5 text-xs text-[var(--text-muted)]">
-              {data.raw_notice}
-            </div>
-          )}
-        </>
+        </div>
       )}
     </div>
   );

@@ -1,47 +1,159 @@
 @import "tailwindcss";
 
+/* ============================================================================
+ * Slumber — Windows 11 Fluent 2 Typography & 3-Tier Mica Design System
+ * - UI Body / Labels : Segoe UI Variable Text + Noto Sans SC + Microsoft YaHei UI
+ * - KPI Display Nums : Segoe UI Variable Display + tabular-nums (SemiBold)
+ * - Identifiers/Paths: Cascadia Mono (fallback Noto Sans SC / Microsoft YaHei UI)
+ * ========================================================================== */
+
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg-app: #09090b;
-  --bg-sidebar: #0d0d11;
-  --bg-topbar: rgba(13, 13, 17, 0.82);
-  --bg-surface: #121218;
-  --bg-surface-hover: #181820;
-  --bg-subtle: #1a1a23;
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
-  --text-primary: #f4f4f5;
-  --text-secondary: #a1a1aa;
-  --text-muted: #71717a;
-  --accent-bg: rgba(99, 102, 241, 0.16);
-  --accent-border: rgba(129, 140, 248, 0.3);
-  --accent-text: #a5b4fc;
-  --card-shadow: 0 1px 0 0 rgba(255, 255, 255, 0.04) inset, 0 8px 24px -12px rgba(0, 0, 0, 0.6);
-  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
-  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.24);
-  font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+
+  --bg-chrome: #1b1b1d;
+  --bg-canvas: #202022;
+  --bg-surface: #252528;
+  --bg-control: #2b2b2f;
+  --bg-control-hover: #343439;
+  --bg-row-hover: rgba(255, 255, 255, 0.04);
+  --bg-row-selected: rgba(76, 194, 255, 0.11);
+
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.15);
+
+  /* 提升深色模式文字可读性与对比度 */
+  --text-primary: #f2f2f5;
+  --text-secondary: #b4b4bc;
+  --text-muted: #878791;
+
+  --accent: #4cc2ff;
+  --accent-strong: #67cdff;
+  --accent-bg: rgba(76, 194, 255, 0.13);
+  --accent-border: rgba(76, 194, 255, 0.34);
+
+  --sem-green: #3fd293;
+  --sem-green-bg: rgba(63, 210, 147, 0.13);
+  --sem-amber: #ebb043;
+  --sem-amber-bg: rgba(235, 176, 67, 0.15);
+  --sem-rose: #f06e8e;
+  --sem-rose-bg: rgba(240, 110, 142, 0.15);
+  --sem-violet: #9586ff;
+
+  --heat-warn: rgba(229, 169, 60, 0.20);
+  --heat-high: rgba(240, 110, 142, 0.22);
+
+  --chart-grid: rgba(255, 255, 255, 0.06);
+  --chart-axis: #9696a0;
+  --chart-tooltip-bg: #1c1c20;
+  --chart-tooltip-border: rgba(255, 255, 255, 0.14);
+
+  --scrollbar-thumb: rgba(255, 255, 255, 0.16);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
 }
 
 [data-theme="light"] {
   color-scheme: light;
-  --bg-app: #f3f5f9;
-  --bg-sidebar: #ffffff;
-  --bg-topbar: rgba(255, 255, 255, 0.85);
-  --bg-surface: #ffffff;
-  --bg-surface-hover: #f8fafc;
-  --bg-subtle: #eef2f7;
-  --border-subtle: rgba(15, 23, 42, 0.09);
-  --border-strong: rgba(15, 23, 42, 0.16);
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
-  --accent-bg: rgba(79, 70, 229, 0.1);
-  --accent-border: rgba(79, 70, 229, 0.25);
-  --accent-text: #4338ca;
-  --card-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 20px -12px rgba(15, 23, 42, 0.08);
-  --scrollbar-thumb: rgba(15, 23, 42, 0.16);
-  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.28);
+
+  --bg-chrome: #f3f3f5;
+  --bg-canvas: #ffffff;
+  --bg-surface: #fafafb;
+  --bg-control: #f2f2f5;
+  --bg-control-hover: #e7e8ec;
+  --bg-row-hover: rgba(15, 23, 42, 0.032);
+  --bg-row-selected: rgba(0, 103, 192, 0.085);
+
+  --border-hairline: rgba(0, 0, 0, 0.085);
+  --border-subtle: rgba(0, 0, 0, 0.06);
+  --border-strong: rgba(0, 0, 0, 0.15);
+
+  /* 提升浅色模式文字对比度，避免发灰发虚 */
+  --text-primary: #18181b;
+  --text-secondary: #4a4a52;
+  --text-muted: #6f6f78;
+
+  --accent: #0067c0;
+  --accent-strong: #005a9e;
+  --accent-bg: rgba(0, 103, 192, 0.09);
+  --accent-border: rgba(0, 103, 192, 0.28);
+
+  --sem-green: #0d855b;
+  --sem-green-bg: rgba(13, 133, 91, 0.10);
+  --sem-amber: #b06d00;
+  --sem-amber-bg: rgba(176, 109, 0, 0.11);
+  --sem-rose: #c73657;
+  --sem-rose-bg: rgba(199, 54, 87, 0.10);
+  --sem-violet: #624ed6;
+
+  --heat-warn: rgba(245, 188, 72, 0.24);
+  --heat-high: rgba(225, 72, 105, 0.16);
+
+  --chart-grid: rgba(0, 0, 0, 0.065);
+  --chart-axis: #62626b;
+  --chart-tooltip-bg: #ffffff;
+  --chart-tooltip-border: rgba(0, 0, 0, 0.12);
+
+  --scrollbar-thumb: rgba(0, 0, 0, 0.18);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.30);
+}
+
+:root {
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", "Noto Sans SC",
+    "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI Variable Text",
+    "Segoe UI", "Noto Sans SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-code: "Cascadia Mono", "Consolas", "Noto Sans SC",
+    "Microsoft YaHei UI", ui-monospace, monospace;
+
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* 等宽代码体仅用于纯硬件 ID / BIOS / 路径，且显式挂载中文无衬线回退，绝不掉回宋体 */
+.font-mono,
+.font-code,
+code {
+  font-family: var(--font-code);
+}
+
+/* 业务数字专用：保持优雅 UI 比例字体，仅开启等宽数字对齐防止跳动 */
+.tnum {
+  font-family: var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 顶部核心 KPI 展示大数字（饱满有力，不发虚） */
+.kpi-value {
+  font-family: var(--font-display);
+  font-size: 28px;
+  line-height: 1.15;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 规格矩阵 & 副级关键数字 */
+.metric-value {
+  font-family: var(--font-display);
+  font-size: 17px;
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 区块标题（明确拉开与 13px 正文的视觉层级） */
+.section-title {
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.4;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
 }
 
 html,
@@ -50,32 +162,139 @@ body,
   height: 100%;
   margin: 0;
   overflow: hidden;
-  background-color: var(--bg-app);
+  background-color: var(--bg-chrome);
   color: var(--text-primary);
-  -webkit-font-smoothing: antialiased;
 }
 
-.slumber-card {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: 1rem;
-  box-shadow: var(--card-shadow);
-  transition: border-color 150ms ease, background-color 150ms ease;
+/* 彻底消灭鼠标点击残留的浏览器默认黑框，仅在键盘导航时显示柔和 Win11 焦点环 */
+button,
+[role="button"],
+a,
+input,
+select {
+  outline: none;
 }
 
-.slumber-card-interactive:hover {
+button:focus-visible,
+[role="button"]:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: -1.5px;
+}
+
+/* Windows 11 原生风格自定义标题栏窗口控制按钮（— □ ×） */
+.win-caption-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 100%;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.win-caption-btn:hover {
+  background-color: var(--bg-control-hover);
+  color: var(--text-primary);
+}
+
+.win-caption-btn-close:hover {
+  background-color: #c42b1c;
+  color: #ffffff;
+}
+
+/* 主工作区容器（Argus Layer 1 Inset Canvas） */
+.slumber-workspace {
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: 7px;
+}
+
+/* 极简工具按钮 */
+.slumber-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 5px;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 500;
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-control);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.slumber-btn:hover:not(:disabled) {
+  background-color: var(--bg-control-hover);
   border-color: var(--border-strong);
-  background-color: var(--bg-surface-hover);
 }
 
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
+.slumber-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
-/* Custom sleek scrollbar */
+.slumber-btn-accent {
+  background-color: var(--accent);
+  border-color: transparent;
+  color: #0b0c0e;
+  font-weight: 600;
+}
+
+[data-theme="light"] .slumber-btn-accent {
+  color: #ffffff;
+}
+
+.slumber-btn-accent:hover:not(:disabled) {
+  background-color: var(--accent-strong);
+  border-color: transparent;
+}
+
+/* 分段选择器 */
+.slumber-segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 5px;
+  background-color: var(--bg-control);
+  border: 1px solid var(--border-hairline);
+}
+
+.slumber-segmented-item {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 3.5px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.slumber-segmented-item:hover {
+  color: var(--text-primary);
+}
+
+.slumber-segmented-item[data-active="true"] {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+/* 细滚动条 */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {
@@ -84,7 +303,9 @@ body,
 
 ::-webkit-scrollbar-thumb {
   background-color: var(--scrollbar-thumb);
-  border-radius: 999px;
+  border-radius: 9999px;
+  border: 1.5px solid transparent;
+  background-clip: content-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {

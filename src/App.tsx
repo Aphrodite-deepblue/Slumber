@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  Activity,
-  BatteryCharging,
+  Copy,
   Laptop,
   Loader2,
+  Minus,
   Moon,
-  ShieldAlert,
   ShieldCheck,
+  ShieldOff,
+  Square,
   Sun,
   X,
 } from "lucide-react";
@@ -22,35 +24,13 @@ const THEME_STORAGE_KEY = "slumber-theme";
 interface NavItem {
   id: NavTab;
   label: string;
-  subtitle: string;
-  icon: typeof Activity;
 }
 
 const NAV_ITEMS: NavItem[] = [
-  {
-    id: "overview",
-    label: "总览仪表盘",
-    subtitle: "实时电量、充放电功耗曲线与系统电源速报",
-    icon: Activity,
-  },
-  {
-    id: "sleep",
-    label: "睡眠与唤醒诊断",
-    subtitle: "S0ix / S3 双模睡眠时间轴、掉电分析与唤醒元凶排查",
-    icon: Moon,
-  },
-  {
-    id: "requests",
-    label: "防息屏雷达",
-    subtitle: "实时扫描阻止自动息屏与进入睡眠的进程与驱动",
-    icon: ShieldAlert,
-  },
-  {
-    id: "battery",
-    label: "电池健康趋势",
-    subtitle: "硬件档案、全量历史容量衰减曲线与近 7 天使用趋势",
-    icon: BatteryCharging,
-  },
+  { id: "overview", label: "总览" },
+  { id: "sleep", label: "睡眠与唤醒" },
+  { id: "requests", label: "防息屏雷达" },
+  { id: "battery", label: "电池健康" },
 ];
 
 function formatSleepBadge(ctx: SystemContext | null): string {
@@ -67,7 +47,6 @@ function formatSleepBadge(ctx: SystemContext | null): string {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("overview");
-  // 保活已访问过的页面，切页瞬间响应且不丢失实时功耗曲线和已加载的诊断报告
   const [mountedTabs, setMountedTabs] = useState<Record<NavTab, boolean>>({
     overview: true,
     sleep: false,
@@ -79,18 +58,40 @@ export default function App() {
     const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
     return saved === "light" ? "light" : "dark";
   });
+  const [isMaximized, setIsMaximized] = useState(false);
   const [systemContext, setSystemContext] = useState<SystemContext | null>(
     null,
   );
   const [contextError, setContextError] = useState<string | null>(null);
   const [elevating, setElevating] = useState(false);
   const [elevationNotice, setElevationNotice] = useState<string | null>(null);
-  const mainScrollRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     window.localStorage.setItem(THEME_STORAGE_KEY, theme);
   }, [theme]);
+
+  // 同步窗口最大化状态，供标题栏最大化/还原图标实时切换
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    try {
+      const win = getCurrentWindow();
+      win.isMaximized().then(setIsMaximized).catch(() => {});
+      win
+        .onResized(() => {
+          win.isMaximized().then(setIsMaximized).catch(() => {});
+        })
+        .then((fn) => {
+          unlisten = fn;
+        })
+        .catch(() => {});
+    } catch {
+      // 非 Tauri 浏览器预览兜底
+    }
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -114,9 +115,6 @@ export default function App() {
   const handleNavigate = useCallback((tab: NavTab) => {
     setActiveTab(tab);
     setMountedTabs((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }));
-    if (mainScrollRef.current) {
-      mainScrollRef.current.scrollTo({ top: 0, behavior: "instant" });
-    }
   }, []);
 
   const handleRestartAdmin = useCallback(async () => {
@@ -134,186 +132,247 @@ export default function App() {
     }
   }, [elevating]);
 
-  const handleSidebarElevate = useCallback(() => {
-    void handleRestartAdmin().catch(() => {
-      // 错误已通过 elevationNotice 友好展示，避免 Unhandled Rejection
-    });
+  const handleQuickElevate = useCallback(() => {
+    void handleRestartAdmin().catch(() => {});
   }, [handleRestartAdmin]);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === "dark" ? "light" : "dark"));
   }, []);
 
-  const currentNav =
-    NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[0];
+  const handleMinimize = () => {
+    void getCurrentWindow().minimize();
+  };
+
+  const handleToggleMaximize = () => {
+    void getCurrentWindow().toggleMaximize();
+  };
+
+  const handleClose = () => {
+    void getCurrentWindow().close();
+  };
+
   const isElevated = systemContext?.is_elevated ?? false;
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
-      {/* 左侧导航栏 */}
-      <aside className="flex w-60 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-4">
-        <div className="mb-7 flex items-center gap-3 px-2 pt-1">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-indigo-500/30 bg-indigo-500/15 text-indigo-400 shadow-sm">
-            <Moon className="h-4 w-4" />
-          </div>
-          <div>
-            <div className="text-sm font-bold tracking-tight text-[var(--text-primary)]">
+    <div
+      className="flex h-full w-full flex-col overflow-hidden border select-none"
+      style={{
+        backgroundColor: "var(--bg-chrome)",
+        color: "var(--text-primary)",
+        borderColor: isMaximized ? "transparent" : "var(--border-hairline)",
+      }}
+    >
+      {/* 无边框一体化自定义标题栏 + 导航栏（42px，Fluent 2 清晰字号与字重） */}
+      <header className="flex h-[42px] shrink-0 items-center justify-between">
+        {/* 左：品牌微标 + 水平导航 Tab */}
+        <div className="flex h-full items-center pl-3.5">
+          <div
+            data-tauri-drag-region
+            className="flex h-full items-center gap-2 pr-3.5"
+          >
+            <span
+              data-tauri-drag-region
+              className="flex h-5 w-5 items-center justify-center rounded-[5px]"
+              style={{
+                backgroundColor: "var(--accent-bg)",
+                color: "var(--accent)",
+              }}
+            >
+              <Moon className="pointer-events-none h-3.5 w-3.5" />
+            </span>
+            <span
+              data-tauri-drag-region
+              className="text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)]"
+            >
               {systemContext?.app_name || "Slumber"}
-            </div>
-            <div className="text-[11px] text-[var(--text-muted)]">
-              Windows 电源与睡眠诊断
-            </div>
+            </span>
           </div>
+
+          <div
+            className="mr-2 h-4 w-[1px]"
+            style={{ backgroundColor: "var(--border-hairline)" }}
+          />
+
+          <nav className="flex h-full items-center gap-1">
+            {NAV_ITEMS.map((item) => {
+              const isActive = item.id === activeTab;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleNavigate(item.id)}
+                  className="relative flex h-full cursor-pointer items-center px-3 text-[13px] transition-colors hover:text-[var(--text-primary)]"
+                  style={{
+                    color: isActive
+                      ? "var(--text-primary)"
+                      : "var(--text-secondary)",
+                    fontWeight: isActive ? 600 : 500,
+                  }}
+                >
+                  {item.label}
+                  {isActive && (
+                    <span
+                      className="absolute right-2.5 bottom-0 left-2.5 h-[2px] rounded-full"
+                      style={{ backgroundColor: "var(--accent)" }}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
         </div>
 
-        <nav className="space-y-1">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const isActive = item.id === activeTab;
-            return (
+        {/* 中间弹性拖拽区（拖动移动窗口、双击最大化） */}
+        <div
+          data-tauri-drag-region
+          onDoubleClick={handleToggleMaximize}
+          className="h-full min-w-[32px] flex-1"
+        />
+
+        {/* 右：紧凑操作按钮 + 原生风格窗口控制（— □ ×） */}
+        <div className="flex h-full items-center">
+          <div className="flex items-center gap-1.5 pr-2">
+            {!isElevated && (
               <button
-                key={item.id}
                 type="button"
-                onClick={() => handleNavigate(item.id)}
-                className={`flex w-full cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-sm font-medium transition ${
-                  isActive
-                    ? "border-[var(--accent-border)] bg-[var(--accent-bg)] text-[var(--accent-text)]"
-                    : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-                }`}
+                disabled={elevating}
+                onClick={handleQuickElevate}
+                className="slumber-btn"
+                title="以管理员权限重启 Slumber，解锁防息屏雷达与 Modern Standby 报告"
               >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
+                {elevating ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <ShieldOff
+                    className="h-3 w-3"
+                    style={{ color: "var(--sem-amber)" }}
+                  />
+                )}
+                <span>{elevating ? "授权中..." : "管理员重启"}</span>
               </button>
-            );
-          })}
-        </nav>
-
-        {/* 底部系统状态卡片 */}
-        <div className="mt-auto space-y-2.5">
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">
-            <div className="flex items-center gap-2 text-[var(--text-primary)]">
-              <Laptop className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
-              <span
-                className="truncate font-semibold"
-                title={systemContext?.device_model || "Windows 设备"}
-              >
-                {systemContext?.device_model || "正在识别设备..."}
-              </span>
-            </div>
-
-            <div className="mt-2 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-              <span className="font-mono tabular-nums">
-                v{systemContext?.version || "0.1.0"}
-              </span>
-              <span className="truncate text-indigo-400">
-                {formatSleepBadge(systemContext)}
-              </span>
-            </div>
-
-            <div className="mt-2.5 border-t border-[var(--border-subtle)] pt-2.5">
-              {isElevated ? (
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-500">
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  管理员权限运行
-                </div>
-              ) : (
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-amber-500">
-                    标准权限运行
-                  </span>
-                  <button
-                    type="button"
-                    disabled={elevating}
-                    onClick={handleSidebarElevate}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-500 transition hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-60"
-                  >
-                    {elevating && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
-                    {elevating ? "授权中" : "提权"}
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      </aside>
-
-      {/* 右侧主区域 */}
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* 顶栏 */}
-        <header className="flex h-16 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-topbar)] px-6 backdrop-blur-md">
-          <div className="min-w-0">
-            <h1 className="truncate text-base font-semibold tracking-tight text-[var(--text-primary)]">
-              {currentNav.label}
-            </h1>
-            <p className="truncate text-xs text-[var(--text-muted)]">
-              {currentNav.subtitle}
-            </p>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-2.5">
-            {systemContext && (
-              <span className="hidden rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] sm:inline-flex">
-                {formatSleepBadge(systemContext)}
-              </span>
             )}
 
             <button
               type="button"
               onClick={toggleTheme}
-              title={theme === "dark" ? "切换至浅色主题" : "切换至深色主题"}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]"
+              title={theme === "dark" ? "切换至浅色模式" : "切换至深色模式"}
+              className="slumber-btn !px-2"
+              aria-label="切换主题"
             >
               {theme === "dark" ? (
-                <>
-                  <Sun className="h-3.5 w-3.5 text-amber-400" />
-                  浅色
-                </>
+                <Sun className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
               ) : (
-                <>
-                  <Moon className="h-3.5 w-3.5 text-indigo-500" />
-                  深色
-                </>
+                <Moon className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
               )}
             </button>
           </div>
-        </header>
 
-        {/* 内容滚动区（Keep-Alive 保活，切页瞬间响应不丢状态） */}
-        <main ref={mainScrollRef} className="flex-1 overflow-y-auto px-6 pt-5">
-          {contextError && (
-            <div className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-500">
-              初始化系统上下文失败：{contextError}
-            </div>
-          )}
+          <div
+            className="h-3.5 w-[1px]"
+            style={{ backgroundColor: "var(--border-hairline)" }}
+          />
 
-          {elevationNotice && (
-            <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-500">
-              <span>{elevationNotice}</span>
-              <button
-                type="button"
-                onClick={() => setElevationNotice(null)}
-                className="cursor-pointer rounded p-0.5 transition hover:bg-amber-500/20"
-                aria-label="关闭提示"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
+          <div className="flex h-full items-center">
+            <button
+              type="button"
+              onClick={handleMinimize}
+              className="win-caption-btn"
+              title="最小化"
+              aria-label="最小化"
+            >
+              <Minus className="h-3.5 w-3.5" strokeWidth={1.6} />
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleMaximize}
+              className="win-caption-btn"
+              title={isMaximized ? "还原" : "最大化"}
+              aria-label={isMaximized ? "还原" : "最大化"}
+            >
+              {isMaximized ? (
+                <Copy className="h-3 w-3 -scale-x-100" strokeWidth={1.6} />
+              ) : (
+                <Square className="h-3 w-3" strokeWidth={1.6} />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={handleClose}
+              className="win-caption-btn win-caption-btn-close"
+              title="关闭"
+              aria-label="关闭"
+            >
+              <X className="h-3.5 w-3.5" strokeWidth={1.7} />
+            </button>
+          </div>
+        </div>
+      </header>
 
+      {/* 全局轻量内联异常通知 */}
+      {(contextError || elevationNotice) && (
+        <div className="px-2.5 pb-1.5">
+          <div
+            className="flex items-center justify-between gap-3 rounded-[5px] border px-3 py-1.5 text-[12px]"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-hairline)",
+              borderLeftWidth: "3px",
+              borderLeftColor: contextError
+                ? "var(--sem-rose)"
+                : "var(--sem-amber)",
+              color: "var(--text-primary)",
+            }}
+          >
+            <span>
+              {contextError
+                ? `初始化系统上下文失败：${contextError}`
+                : elevationNotice}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setContextError(null);
+                setElevationNotice(null);
+              }}
+              className="cursor-pointer rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              aria-label="关闭"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 主工作区（Inset Layer 1 Canvas，保留 Keep-Alive 保活切换） */}
+      <main className="min-h-0 flex-1 px-2.5 pb-1.5">
+        <div className="slumber-workspace flex h-full w-full flex-col overflow-hidden select-text">
           {mountedTabs.overview && (
-            <div className={activeTab === "overview" ? "block" : "hidden"}>
+            <div
+              className={
+                activeTab === "overview"
+                  ? "flex h-full min-h-0 flex-col overflow-y-auto"
+                  : "hidden"
+              }
+            >
               <OverviewPage
                 isActive={activeTab === "overview"}
                 theme={theme}
                 systemContext={systemContext}
                 onNavigate={handleNavigate}
-                onRestartAdmin={handleSidebarElevate}
+                onRestartAdmin={handleQuickElevate}
               />
             </div>
           )}
 
           {mountedTabs.sleep && (
-            <div className={activeTab === "sleep" ? "block" : "hidden"}>
+            <div
+              className={
+                activeTab === "sleep"
+                  ? "flex h-full min-h-0 flex-col overflow-hidden"
+                  : "hidden"
+              }
+            >
               <SleepStudyPage
                 theme={theme}
                 isElevated={isElevated}
@@ -323,7 +382,13 @@ export default function App() {
           )}
 
           {mountedTabs.requests && (
-            <div className={activeTab === "requests" ? "block" : "hidden"}>
+            <div
+              className={
+                activeTab === "requests"
+                  ? "flex h-full min-h-0 flex-col overflow-hidden"
+                  : "hidden"
+              }
+            >
               <PowerRequestsPage
                 isActive={activeTab === "requests"}
                 isElevated={isElevated}
@@ -333,12 +398,70 @@ export default function App() {
           )}
 
           {mountedTabs.battery && (
-            <div className={activeTab === "battery" ? "block" : "hidden"}>
+            <div
+              className={
+                activeTab === "battery"
+                  ? "flex h-full min-h-0 flex-col overflow-y-auto"
+                  : "hidden"
+              }
+            >
               <BatteryHealthPage theme={theme} />
             </div>
           )}
-        </main>
-      </div>
+        </div>
+      </main>
+
+      {/* 底部 28px 原生状态栏（12px 清晰可读） */}
+      <footer
+        className="flex h-[28px] shrink-0 items-center justify-between px-3.5 text-[12px]"
+        style={{ color: "var(--text-muted)" }}
+      >
+        <div className="flex items-center gap-3.5 overflow-hidden">
+          <span className="tnum font-medium text-[var(--text-secondary)]">
+            v{systemContext?.version || "0.1.0"}
+          </span>
+          <span className="inline-flex items-center gap-1.5 truncate">
+            <Laptop className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate text-[var(--text-secondary)]">
+              {systemContext?.device_model || "识别设备中..."}
+            </span>
+          </span>
+          <span className="hidden sm:inline">
+            电源计划：{systemContext?.active_power_scheme || "--"}
+          </span>
+          <span className="hidden md:inline">
+            待机引擎：{formatSleepBadge(systemContext)}
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-3.5">
+          {activeTab === "overview" && (
+            <span className="tnum inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+              <span
+                className="h-1.5 w-1.5 rounded-full"
+                style={{ backgroundColor: "var(--sem-green)" }}
+              />
+              每 2 秒更新
+            </span>
+          )}
+
+          <span className="inline-flex items-center gap-1">
+            {isElevated ? (
+              <>
+                <ShieldCheck
+                  className="h-3.5 w-3.5"
+                  style={{ color: "var(--sem-green)" }}
+                />
+                <span className="font-medium text-[var(--text-secondary)]">
+                  管理员权限
+                </span>
+              </>
+            ) : (
+              <span>标准用户</span>
+            )}
+          </span>
+        </div>
+      </footer>
     </div>
   );
 }
