@@ -1,0 +1,21 @@
+[package]
+name = "slumber"
+version = "0.1.0"
+description = "Windows modern power, sleep & battery diagnostics"
+authors = ["Slumber"]
+edition = "2021"
+
+[lib]
+name = "slumber_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+quick-xml = { version = "0.37", features = ["serialize"] }
+chrono = { version = "0.4", features = ["serde"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process"] }
